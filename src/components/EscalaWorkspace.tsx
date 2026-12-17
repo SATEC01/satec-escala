@@ -91,6 +91,16 @@ type SectionTab =
   | 'dados'
   | 'logs';
 
+type WorkspaceOverlay = 'menu' | 'newMonth' | null;
+
+interface WorkspaceHistoryState {
+  escalaNav: true;
+  tab: SectionTab;
+  monthKey: string;
+  overlay: WorkspaceOverlay;
+  depth: number;
+}
+
 interface EscalaWorkspaceProps {
   user: User;
   workspaceToken: string | null;
@@ -136,6 +146,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
   const [activeTab, setActiveTab] = useState<SectionTab>('escala');
   const hasSetInitialTabRef = useRef(false);
+  const rootTabRef = useRef<SectionTab>('escala');
+  const historyDepthRef = useRef(0);
+  const currentOverlayRef = useRef<WorkspaceOverlay>(null);
+  const activeTabRef = useRef<SectionTab>('escala');
+  const selectedMonthKeyRef = useRef<string>('');
+  const pendingMonthOnPopRef = useRef<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -146,6 +162,196 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const [newMonthModal, setNewMonthModal] = useState(false);
   const [newYear, setNewYear] = useState(2027);
   const [newMonth, setNewMonth] = useState(2);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    selectedMonthKeyRef.current = selectedMonthKey;
+  }, [selectedMonthKey]);
+
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as Partial<WorkspaceHistoryState> | null;
+      const pendingMonth = pendingMonthOnPopRef.current;
+      pendingMonthOnPopRef.current = null;
+
+      if (state && state.escalaNav) {
+        historyDepthRef.current =
+          typeof state.depth === 'number' ? state.depth : 0;
+        currentOverlayRef.current = state.overlay ?? null;
+        const nextTab = state.tab || rootTabRef.current;
+        activeTabRef.current = nextTab;
+        setActiveTab(nextTab);
+        const monthToApply = pendingMonth || state.monthKey;
+        if (monthToApply) {
+          selectedMonthKeyRef.current = monthToApply;
+          setSelectedMonthKey(monthToApply);
+          if (pendingMonth && state.monthKey !== pendingMonth) {
+            window.history.replaceState(
+              { ...state, monthKey: pendingMonth },
+              ''
+            );
+          }
+        }
+        setMobileMenuOpen(state.overlay === 'menu');
+        setNewMonthModal(state.overlay === 'newMonth');
+      } else {
+        historyDepthRef.current = 0;
+        currentOverlayRef.current = null;
+        activeTabRef.current = rootTabRef.current;
+        setActiveTab(rootTabRef.current);
+        if (pendingMonth) {
+          selectedMonthKeyRef.current = pendingMonth;
+          setSelectedMonthKey(pendingMonth);
+        }
+        setMobileMenuOpen(false);
+        setNewMonthModal(false);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateToTab = useCallback(
+    (nextTab: SectionTab, nextMonthKey?: string) => {
+      const targetMonth = nextMonthKey ?? selectedMonthKeyRef.current;
+
+      if (nextMonthKey && nextMonthKey !== selectedMonthKeyRef.current) {
+        selectedMonthKeyRef.current = nextMonthKey;
+        setSelectedMonthKey(nextMonthKey);
+      }
+
+      // Returning to Home (root tab): rewind pushed history so Back on Home exits the app
+      if (nextTab === rootTabRef.current) {
+        if (historyDepthRef.current > 0) {
+          const stepsBack = historyDepthRef.current;
+          setMobileMenuOpen(false);
+          setNewMonthModal(false);
+          window.history.go(-stepsBack);
+          return;
+        }
+        currentOverlayRef.current = null;
+        activeTabRef.current = nextTab;
+        setActiveTab(nextTab);
+        setMobileMenuOpen(false);
+        setNewMonthModal(false);
+        return;
+      }
+
+      // If an overlay (mobile drawer or modal) is currently on top of history,
+      // replace that overlay entry instead of stacking an extra step.
+      if (currentOverlayRef.current !== null) {
+        if (nextTab === activeTabRef.current) {
+          if (historyDepthRef.current > 0) {
+            window.history.back();
+          } else {
+            currentOverlayRef.current = null;
+            setMobileMenuOpen(false);
+            setNewMonthModal(false);
+          }
+          return;
+        }
+        const replacedState: WorkspaceHistoryState = {
+          escalaNav: true,
+          tab: nextTab,
+          monthKey: targetMonth,
+          overlay: null,
+          depth: historyDepthRef.current,
+        };
+        window.history.replaceState(replacedState, '');
+        currentOverlayRef.current = null;
+        activeTabRef.current = nextTab;
+        setActiveTab(nextTab);
+        setMobileMenuOpen(false);
+        setNewMonthModal(false);
+        return;
+      }
+
+      if (nextTab === activeTabRef.current) {
+        const syncedState: WorkspaceHistoryState = {
+          escalaNav: true,
+          tab: nextTab,
+          monthKey: targetMonth,
+          overlay: null,
+          depth: historyDepthRef.current,
+        };
+        window.history.replaceState(syncedState, '');
+        return;
+      }
+
+      const nextDepth = historyDepthRef.current + 1;
+      const pushedState: WorkspaceHistoryState = {
+        escalaNav: true,
+        tab: nextTab,
+        monthKey: targetMonth,
+        overlay: null,
+        depth: nextDepth,
+      };
+      window.history.pushState(pushedState, '');
+      historyDepthRef.current = nextDepth;
+      activeTabRef.current = nextTab;
+      setActiveTab(nextTab);
+    },
+    []
+  );
+
+  const openOverlay = useCallback((overlay: Exclude<WorkspaceOverlay, null>) => {
+    if (currentOverlayRef.current === overlay) return;
+
+    if (currentOverlayRef.current !== null) {
+      const replacedState: WorkspaceHistoryState = {
+        escalaNav: true,
+        tab: activeTabRef.current,
+        monthKey: selectedMonthKeyRef.current,
+        overlay,
+        depth: historyDepthRef.current,
+      };
+      window.history.replaceState(replacedState, '');
+    } else {
+      const nextDepth = historyDepthRef.current + 1;
+      const pushedState: WorkspaceHistoryState = {
+        escalaNav: true,
+        tab: activeTabRef.current,
+        monthKey: selectedMonthKeyRef.current,
+        overlay,
+        depth: nextDepth,
+      };
+      window.history.pushState(pushedState, '');
+      historyDepthRef.current = nextDepth;
+    }
+
+    currentOverlayRef.current = overlay;
+    setMobileMenuOpen(overlay === 'menu');
+    setNewMonthModal(overlay === 'newMonth');
+  }, []);
+
+  const closeOverlay = useCallback(() => {
+    if (currentOverlayRef.current !== null && historyDepthRef.current > 0) {
+      window.history.back();
+      return;
+    }
+    currentOverlayRef.current = null;
+    setMobileMenuOpen(false);
+    setNewMonthModal(false);
+  }, []);
+
+  const selectMonthKey = useCallback((monthKey: string) => {
+    selectedMonthKeyRef.current = monthKey;
+    setSelectedMonthKey(monthKey);
+    const currentState = window.history.state as Partial<WorkspaceHistoryState> | null;
+    if (currentState?.escalaNav) {
+      window.history.replaceState(
+        {
+          ...currentState,
+          monthKey,
+        },
+        ''
+      );
+    }
+  }, []);
 
   const loadWorkspaceData = useCallback(async () => {
     setIsLoadingBoot(true);
@@ -217,6 +423,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       });
       setRosterFull(builtRosterFull);
 
+      let initialTabForBoot: SectionTab | null = null;
       if (!hasSetInitialTabRef.current) {
         hasSetInitialTabRef.current = true;
         const userEmailLower = (user.email || '').trim().toLowerCase();
@@ -233,9 +440,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         const pullsDuty = Boolean(
           effLeg && (matchedMember ? matchedMember.sup !== false : true)
         );
-        if (pullsDuty || resolved.isAdmin) {
-          setActiveTab('inicio');
-        }
+        initialTabForBoot = pullsDuty || resolved.isAdmin ? 'inicio' : 'escala';
+        rootTabRef.current = initialTabForBoot;
+        activeTabRef.current = initialTabForBoot;
+        setActiveTab(initialTabForBoot);
       }
 
       const computeUnlinked = (
@@ -332,12 +540,28 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       setMonths(normalizedMonths);
       setUnavailabilities(loadedUnavailabilities);
 
+      let resolvedInitialMonth = selectedMonthKeyRef.current;
       if (normalizedMonths.length > 0) {
-        setSelectedMonthKey((prev) =>
-          normalizedMonths.some((m) => m.monthKey === prev)
-            ? prev
-            : normalizedMonths[normalizedMonths.length - 1].monthKey
-        );
+        resolvedInitialMonth = normalizedMonths.some(
+          (m) => m.monthKey === selectedMonthKeyRef.current
+        )
+          ? selectedMonthKeyRef.current
+          : normalizedMonths[normalizedMonths.length - 1].monthKey;
+        selectedMonthKeyRef.current = resolvedInitialMonth;
+        setSelectedMonthKey(resolvedInitialMonth);
+      }
+
+      if (initialTabForBoot) {
+        const rootState: WorkspaceHistoryState = {
+          escalaNav: true,
+          tab: initialTabForBoot,
+          monthKey: resolvedInitialMonth,
+          overlay: null,
+          depth: 0,
+        };
+        historyDepthRef.current = 0;
+        currentOverlayRef.current = null;
+        window.history.replaceState(rootState, '');
       }
     } catch (err: unknown) {
       const msg =
@@ -536,8 +760,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const key = formatMonthKey(newYear, newMonth);
     const existing = months.find((m) => m.monthKey === key);
     if (existing) {
-      setSelectedMonthKey(existing.monthKey);
-      setNewMonthModal(false);
+      navigateToTab('escala', existing.monthKey);
       return;
     }
 
@@ -581,8 +804,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       category: 'escala',
       message: `Criou a escala mensal de ${MONTH_NAMES_PT[newMonth - 1]}/${newYear}.`,
     });
-    setNewMonthModal(false);
-    setActiveTab('escala');
+    navigateToTab('escala', created.monthKey);
   };
 
   const handleCreateUnavailability = async (payload: {
@@ -941,7 +1163,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         </div>
         <button
           type="button"
-          onClick={() => setMobileMenuOpen(false)}
+          onClick={closeOverlay}
           className="lg:hidden p-1 text-slate-500 hover:text-slate-900"
           aria-label="Fechar menu"
         >
@@ -957,10 +1179,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setMobileMenuOpen(false);
-                }}
+                onClick={() => navigateToTab(item.id)}
                 className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   isActive
                     ? 'bg-teal-50 text-teal-800'
@@ -989,7 +1208,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             {roleInfo.isAdmin && (
               <button
                 type="button"
-                onClick={() => setNewMonthModal(true)}
+                onClick={() => openOverlay('newMonth')}
                 className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
               >
                 + Mês
@@ -1002,8 +1221,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 key={m.monthKey}
                 type="button"
                 onClick={() => {
-                  setSelectedMonthKey(m.monthKey);
-                  setMobileMenuOpen(false);
+                  if (mobileMenuOpen) {
+                    pendingMonthOnPopRef.current = m.monthKey;
+                    closeOverlay();
+                  } else {
+                    selectMonthKey(m.monthKey);
+                  }
                 }}
                 className={`w-full flex items-center justify-between px-3 py-1.5 text-xs rounded-md transition-colors cursor-pointer ${
                   m.monthKey === selectedMonthKey
@@ -1058,7 +1281,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         <div className="no-print fixed inset-0 z-50 lg:hidden flex">
           <div
             className="fixed inset-0 bg-slate-900/40"
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeOverlay}
           />
           <div className="relative z-10 h-full">{sidebarContent}</div>
         </div>
@@ -1069,7 +1292,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(true)}
+              onClick={() => openOverlay('menu')}
               className="lg:hidden p-2 -ml-1 text-slate-600 hover:text-slate-900 rounded-lg"
               aria-label="Abrir menu"
             >
@@ -1086,7 +1309,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             {months.length > 0 && (
               <select
                 value={selectedMonthKey}
-                onChange={(e) => setSelectedMonthKey(e.target.value)}
+                onChange={(e) => selectMonthKey(e.target.value)}
                 aria-label="Selecionar mês"
                 className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-800"
               >
@@ -1101,7 +1324,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             {roleInfo.isAdmin && (
               <button
                 type="button"
-                onClick={() => setNewMonthModal(true)}
+                onClick={() => openOverlay('newMonth')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1121,11 +1344,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               months={months}
               unavailabilities={unavailabilities}
               settings={settings}
-              onOpenScheduleMonth={(monthKey) => {
-                setSelectedMonthKey(monthKey);
-                setActiveTab('escala');
-              }}
-              onOpenUnavailabilities={() => setActiveTab('indisponibilidades')}
+              onOpenScheduleMonth={(monthKey) =>
+                navigateToTab('escala', monthKey)
+              }
+              onOpenUnavailabilities={() => navigateToTab('indisponibilidades')}
               onConfirmUnavailability={handleConfirmUnavailability}
             />
           ) : activeTab === 'inicio' && roleInfo.isAdmin ? (
@@ -1137,17 +1359,15 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               months={months}
               unavailabilities={unavailabilities}
               settings={settings}
-              onOpenScheduleMonth={(monthKey) => {
-                setSelectedMonthKey(monthKey);
-                setActiveTab('escala');
-              }}
-              onOpenPublishMonth={(monthKey) => {
-                setSelectedMonthKey(monthKey);
-                setActiveTab('crtec_agenda');
-              }}
-              onOpenUnavailabilities={() => setActiveTab('indisponibilidades')}
-              onOpenRoster={() => setActiveTab('dados')}
-              onOpenNewMonthModal={() => setNewMonthModal(true)}
+              onOpenScheduleMonth={(monthKey) =>
+                navigateToTab('escala', monthKey)
+              }
+              onOpenPublishMonth={(monthKey) =>
+                navigateToTab('crtec_agenda', monthKey)
+              }
+              onOpenUnavailabilities={() => navigateToTab('indisponibilidades')}
+              onOpenRoster={() => navigateToTab('dados')}
+              onOpenNewMonthModal={() => openOverlay('newMonth')}
               onConfirmUnavailability={handleConfirmUnavailability}
             />
           ) : activeTab === 'dados' ? (
@@ -1339,7 +1559,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               {roleInfo.isAdmin && (
                 <button
                   type="button"
-                  onClick={() => setNewMonthModal(true)}
+                  onClick={() => openOverlay('newMonth')}
                   className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
                 >
                   Criar primeiro mês
@@ -1444,7 +1664,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setNewMonthModal(false)}
+                onClick={closeOverlay}
                 className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
               >
                 Cancelar

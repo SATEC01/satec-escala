@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -24,6 +24,29 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
 }) => {
   const [showAbout, setShowAbout] = useState(false);
 
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as { landingView?: string } | null;
+      setShowAbout(state?.landingView === 'about');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const handleOpenAbout = () => {
+    window.history.pushState({ landingView: 'about' }, '');
+    setShowAbout(true);
+  };
+
+  const handleCloseAbout = () => {
+    const state = window.history.state as { landingView?: string } | null;
+    if (state?.landingView === 'about') {
+      window.history.back();
+    } else {
+      setShowAbout(false);
+    }
+  };
+
   if (showAbout) {
     return (
       <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -31,7 +54,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
           <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between gap-6">
             <button
               type="button"
-              onClick={() => setShowAbout(false)}
+              onClick={handleCloseAbout}
               className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 rounded-md"
             >
               <ArrowLeft className="w-4 h-4" aria-hidden="true" />
@@ -265,7 +288,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
           <span aria-hidden="true">·</span>
           <button
             type="button"
-            onClick={() => setShowAbout(true)}
+            onClick={handleOpenAbout}
             className="text-teal-700 hover:text-teal-800 hover:underline font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 rounded"
           >
             Saiba mais

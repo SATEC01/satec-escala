@@ -412,21 +412,23 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                     className={`px-3 py-2.5 rounded-lg border text-center transition-colors flex flex-col items-center justify-center ${
                       !item.entry
                         ? 'border-slate-100 bg-slate-50/40 text-slate-400 cursor-default'
-                        : item.isToday
-                        ? 'border-teal-600 bg-teal-50/80 text-teal-950 cursor-pointer'
                         : hasGap
                         ? 'border-red-200 bg-red-50/60 text-red-900 cursor-pointer'
                         : isSpecial
-                        ? 'border-amber-200 bg-amber-50/60 text-amber-950 hover:border-amber-300 cursor-pointer'
+                        ? item.isToday
+                          ? 'border-rose-500 bg-rose-50 text-rose-950 cursor-pointer'
+                          : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:border-rose-300 cursor-pointer'
+                        : item.isToday
+                        ? 'border-teal-600 bg-teal-50/80 text-teal-950 cursor-pointer'
                         : 'border-slate-200 bg-slate-50/50 text-slate-900 hover:border-slate-300 cursor-pointer'
                     }`}
                   >
                     <span
                       className={`text-[10px] font-semibold tracking-wide leading-none ${
-                        item.isToday
+                        isSpecial
+                          ? 'text-rose-700'
+                          : item.isToday
                           ? 'text-teal-700'
-                          : isSpecial
-                          ? 'text-amber-700'
                           : 'text-slate-500'
                       }`}
                     >

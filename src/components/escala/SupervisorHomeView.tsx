@@ -297,19 +297,21 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                   : `${shift.weekday} ${dayStr}`
               }
               className={`min-w-[66px] px-3 py-2 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center justify-center ${
-                isNext
+                isSpecialDay
+                  ? isNext
+                    ? 'border-rose-500 bg-rose-50 text-rose-950'
+                    : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:border-rose-300'
+                  : isNext
                   ? 'border-teal-600 bg-teal-50/80 text-teal-950'
-                  : isSpecialDay
-                  ? 'border-amber-200 bg-amber-50/70 text-amber-950 hover:border-amber-300'
                   : 'border-slate-200 bg-slate-50/60 text-slate-900 hover:border-slate-300 hover:bg-slate-100/70'
               }`}
             >
               <span
                 className={`text-[10px] font-semibold tracking-wide leading-none ${
-                  isNext
+                  isSpecialDay
+                    ? 'text-rose-700'
+                    : isNext
                     ? 'text-teal-700'
-                    : isSpecialDay
-                    ? 'text-amber-700'
                     : 'text-slate-500'
                 }`}
               >
@@ -319,12 +321,16 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                 {dayStr}
               </span>
               {shift.slotLabel && (
-                <span className="mt-1 text-[10px] font-medium text-teal-700 leading-none">
+                <span
+                  className={`mt-1 text-[10px] font-medium leading-none ${
+                    isSpecialDay ? 'text-rose-700' : 'text-teal-700'
+                  }`}
+                >
                   {shift.slotLabel}
                 </span>
               )}
               {shift.holidayName && !shift.slotLabel && (
-                <span className="mt-1 text-[9px] font-medium text-amber-700 leading-none">
+                <span className="mt-1 text-[9px] font-medium text-rose-700 leading-none">
                   Feriado
                 </span>
               )}
@@ -386,7 +392,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                 {formatMonthShortYear(nextShift.month, nextShift.year)}
               </span>
               {nextShift.holidayName && (
-                <span className="text-xs font-medium text-amber-700">
+                <span className="text-xs font-medium text-rose-700">
                   · {nextShift.holidayName}
                 </span>
               )}
@@ -429,10 +435,6 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
               Próximos serviços
             </h2>
           </div>
-
-          <span className="text-xs text-slate-500">
-            Fins de semana e feriados em destaque
-          </span>
         </div>
 
         <div className="p-5">
