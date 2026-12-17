@@ -448,12 +448,6 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
                 <th className="py-2.5 px-4 whitespace-nowrap">Militar</th>
-                <th
-                  className="py-2.5 px-2 text-center whitespace-nowrap w-14"
-                  title="Dias indisponíveis no mês e desconto aplicado aos fixos"
-                >
-                  Ind.
-                </th>
                 <th className="py-2.5 px-2 text-center w-20">Meta</th>
                 {Array.from({ length: schedule.daysInMonth }).map((_, idx) => {
                   const d = idx + 1;
@@ -496,7 +490,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
                   <React.Fragment key={group.key}>
                     <tr className={`border-y border-slate-200 ${group.headerClass}`}>
                       <td
-                        colSpan={3 + schedule.daysInMonth}
+                        colSpan={2 + schedule.daysInMonth}
                         className="py-1.5 px-4 text-[11px] font-semibold uppercase tracking-wide"
                       >
                         {group.label}
@@ -504,12 +498,6 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
                     </tr>
                     {group.items.map((q) => {
                       const member = memberByLeg.get(q.legenda.toUpperCase());
-                      const isFixo = member ? member.fixo !== false : true;
-                      const unavailCount = getUnavailableDaysCount(q.legenda);
-                      const maxPossible = getMaxPossibleShifts(q.legenda);
-                      const discount = isFixo
-                        ? Math.floor(unavailCount / unavailPerShift)
-                        : 0;
 
                       return (
                         <tr key={q.legenda} className="hover:bg-slate-50/70">
@@ -522,21 +510,6 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
                                 ? `${member.grad} ${member.nomeGuerra}`
                                 : q.legenda}
                             </span>
-                          </td>
-                          <td
-                            className="py-1.5 px-2 text-center font-mono tabular-nums whitespace-nowrap text-slate-600"
-                            title={
-                              isFixo
-                                ? `${unavailCount} dia(s) indisponível(is) · desconto: ${discount} · máx. possível no mês: ${maxPossible} serviço(s)`
-                                : `${unavailCount} dia(s) indisponível(is) · máx. possível no mês: ${maxPossible} serviço(s)`
-                            }
-                          >
-                            <span>{unavailCount}</span>
-                            {discount > 0 && (
-                              <span className="ml-1 text-[10px] font-semibold text-orange-700">
-                                (-{discount})
-                              </span>
-                            )}
                           </td>
                           <td className="py-1.5 px-2 text-center">
                             {isAdmin ? (

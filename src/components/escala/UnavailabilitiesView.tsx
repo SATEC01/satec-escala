@@ -136,6 +136,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
   const [filterMonthOnly, setFilterMonthOnly] = useState(false);
+  const [filterMineOnly, setFilterMineOnly] = useState(false);
 
   const memberNameByLeg = useMemo(() => {
     const map = new Map<string, string>();
@@ -160,6 +161,14 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
         (u) => u.startDate <= monthEnd && u.endDate >= monthStart
       );
     }
+    if (filterMineOnly) {
+      list = list.filter(
+        (u) =>
+          u.createdByUid === userUid ||
+          (Boolean(normalizedUserLegenda) &&
+            u.legenda.trim().toUpperCase() === normalizedUserLegenda)
+      );
+    }
     return [...list].sort((a, b) => {
       const cmp = a.startDate.localeCompare(b.startDate);
       if (cmp !== 0) return cmp;
@@ -167,7 +176,14 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
       if (cmpEnd !== 0) return cmpEnd;
       return a.legenda.localeCompare(b.legenda);
     });
-  }, [unavailabilities, filterMonthOnly, schedule]);
+  }, [
+    unavailabilities,
+    filterMonthOnly,
+    filterMineOnly,
+    schedule,
+    userUid,
+    normalizedUserLegenda,
+  ]);
 
   const canManageItem = (item: UnavailabilityRecord) =>
     isAdmin ||
@@ -328,11 +344,6 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
             </button>
           )}
         </div>
-        <p className="text-xs text-slate-500 mt-1">
-          Defina se o período está <strong>Previsto</strong> ou{' '}
-          <strong>Confirmado</strong>. Uma vez confirmado, não pode retornar
-          para previsto.
-        </p>
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           <div>
@@ -497,31 +508,41 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
 
       {/* Registered Unavailabilities List */}
       <section className="lg:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Indisponibilidades informadas
-            </h2>
-            <span className="text-xs text-slate-500 tabular-nums">
-              {filteredList.length} registro(s)
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h2 className="text-base font-semibold text-slate-900 flex items-baseline gap-2">
+            <span>Indisponibilidades informadas</span>
+            <span className="text-sm font-mono font-medium text-slate-400 tabular-nums">
+              {filteredList.length}
             </span>
-          </div>
+          </h2>
 
-          {schedule && (
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2">
+            {schedule && (
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 hover:text-slate-900 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={filterMonthOnly}
+                  onChange={(e) => setFilterMonthOnly(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span>
+                  Somente mês selecionado (
+                  {MONTH_ABBR_PT[schedule.month - 1]?.replace('.', '')}/
+                  {schedule.year})
+                </span>
+              </label>
+            )}
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 hover:text-slate-900 cursor-pointer select-none">
               <input
                 type="checkbox"
-                checked={filterMonthOnly}
-                onChange={(e) => setFilterMonthOnly(e.target.checked)}
+                checked={filterMineOnly}
+                onChange={(e) => setFilterMineOnly(e.target.checked)}
                 className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
               />
-              <span>
-                Somente mês selecionado (
-                {MONTH_ABBR_PT[schedule.month - 1]?.replace('.', '')}/
-                {schedule.year})
-              </span>
+              <span>Somente eu</span>
             </label>
-          )}
+          </div>
         </div>
 
         {listError && (
@@ -535,8 +556,8 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
             Nenhuma indisponibilidade informada.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100">
-            {filteredList.map((item) => {
+          <div className="divide-y divide-slate-200/80">
+            {filteredList.map((item, idx) => {
               const memberName = memberNameByLeg.get(
                 item.legenda.toUpperCase()
               );
@@ -568,12 +589,16 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
               return (
                 <div
                   key={item.id}
-                  className={`p-4 space-y-2 ${
-                    isEditingThis ? 'bg-teal-50/50' : ''
+                  className={`p-4 space-y-2 transition-colors ${
+                    isEditingThis
+                      ? 'bg-teal-50/70'
+                      : idx % 2 === 1
+                      ? 'bg-slate-50/85 hover:bg-slate-100/70'
+                      : 'bg-white hover:bg-slate-50/60'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs font-medium text-slate-900 flex flex-wrap items-center gap-2">
+                    <div className="text-xs font-medium text-slate-900 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                       <span className="font-mono font-bold text-teal-800">
                         {item.legenda}
                       </span>
@@ -590,8 +615,8 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                               item.endDate
                             )}`}
                       </span>
-                      <span className="text-slate-500 tabular-nums">
-                        ({daysCount} {daysCount === 1 ? 'dia' : 'dias'})
+                      <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                        {daysCount}d
                       </span>
                     </div>
 

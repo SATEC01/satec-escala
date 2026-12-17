@@ -1098,6 +1098,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: 'quantitativo',
       label: 'Quantitativo',
       icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
+      adminOnly: true,
     },
     {
       id: 'escala',
@@ -1582,7 +1583,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 />
               )}
 
-              {activeTab === 'quantitativo' && (
+              {activeTab === 'quantitativo' && roleInfo.isAdmin && (
                 <QuantitativeView
                   key={currentSchedule.monthKey}
                   schedule={currentSchedule}
