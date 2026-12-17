@@ -1,0 +1,293 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Administrator user authorized to manage schedules and team settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "addedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "addedBy", "createdAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Authorized team member mapped by lowercase email for RBAC access.",
+      "type": "object",
+      "properties": {
+        "emailLower": { "type": "string", "maxLength": 200 },
+        "legenda": { "type": "string", "maxLength": 8 },
+        "role": { "type": "string", "enum": ["admin", "supervisor"] },
+        "active": { "type": "boolean" },
+        "admin": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailLower", "legenda", "role", "active", "createdAt", "updatedAt"]
+    },
+    "GlobalSettings": {
+      "title": "GlobalSettings",
+      "description": "Unit parameters, command chain signatures, workload constants, Google Calendar IDs, and CRTEC legend mapping.",
+      "type": "object",
+      "properties": {
+        "escalante": { "type": "string", "maxLength": 200 },
+        "escalanteAbrev": { "type": "string", "maxLength": 120 },
+        "chTiop": { "type": "string", "maxLength": 200 },
+        "chSti": { "type": "string", "maxLength": 200 },
+        "chDt": { "type": "string", "maxLength": 200 },
+        "cmte": { "type": "string", "maxLength": 200 },
+        "efetivoTiop": { "type": "number" },
+        "chTurno": { "type": "number" },
+        "chExp": { "type": "number" },
+        "chInst": { "type": "number" },
+        "agendaConviteId": { "type": "string", "maxLength": 200 },
+        "agendaEscalaId": { "type": "string", "maxLength": 200 },
+        "calDescricao": { "type": "string", "maxLength": 200 },
+        "calLocal": { "type": "string", "maxLength": 200 },
+        "turnoInicio": { "type": "string", "maxLength": 10 },
+        "turnoDuracaoHrs": { "type": "number" },
+        "agendaEscalaDuracaoHrs": { "type": "number" },
+        "crtecMap": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "escalante",
+        "escalanteAbrev",
+        "chTiop",
+        "chSti",
+        "chDt",
+        "cmte",
+        "efetivoTiop",
+        "chTurno",
+        "chExp",
+        "chInst",
+        "agendaConviteId",
+        "agendaEscalaId",
+        "calDescricao",
+        "calLocal",
+        "turnoInicio",
+        "turnoDuracaoHrs",
+        "agendaEscalaDuracaoHrs",
+        "crtecMap",
+        "updatedAt"
+      ]
+    },
+    "RosterMember": {
+      "title": "RosterMember",
+      "description": "Operational non-PII supervisor record used in schedule grids and printed outputs.",
+      "type": "object",
+      "properties": {
+        "legenda": { "type": "string", "maxLength": 1, "pattern": "^[A-Z]?$" },
+        "nomeGuerra": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "grad": { "type": "string", "maxLength": 20 },
+        "esp": { "type": "string", "maxLength": 20 },
+        "ant": { "type": "number" },
+        "crtecCode": { "type": "string", "maxLength": 10 },
+        "active": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["admin", "supervisor"] },
+        "sup": { "type": "boolean" },
+        "fixo": { "type": "boolean" },
+        "admin": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["legenda", "nomeGuerra", "grad", "esp", "ant", "crtecCode", "active", "updatedAt"]
+    },
+    "RosterPrivate": {
+      "title": "RosterPrivate",
+      "description": "PII-isolated supervisor contact, SARAM, and Gmail address.",
+      "type": "object",
+      "properties": {
+        "saram": { "type": "string", "maxLength": 30 },
+        "contato": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 200 },
+        "emailLower": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["saram", "contato", "email", "emailLower", "updatedAt"]
+    },
+    "MonthlySchedule": {
+      "title": "MonthlySchedule",
+      "description": "Monthly operational schedule, quotas/unavailability, and optional Original snapshot.",
+      "type": "object",
+      "properties": {
+        "monthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
+        "year": { "type": "number" },
+        "month": { "type": "number" },
+        "daysInMonth": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "days": { "type": "array" },
+        "quotas": { "type": "array" },
+        "hasOriginalSnapshot": { "type": "boolean" },
+        "originalDays": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "baseShifts": { "type": "number" },
+        "unavailPerShift": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": [
+        "monthKey",
+        "year",
+        "month",
+        "daysInMonth",
+        "status",
+        "days",
+        "quotas",
+        "hasOriginalSnapshot",
+        "originalDays",
+        "notes",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "ScheduleRequest": {
+      "title": "ScheduleRequest",
+      "description": "Supervisor unavailability or shift swap request submitted for escalante approval.",
+      "type": "object",
+      "properties": {
+        "monthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "requesterEmail": { "type": "string", "maxLength": 200 },
+        "requesterLegenda": { "type": "string", "maxLength": 8 },
+        "type": { "type": "string", "enum": ["unavailability", "swap"] },
+        "targetDay": { "type": "number" },
+        "swapWithLegenda": { "type": "string", "maxLength": 8 },
+        "swapWithDay": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "monthKey",
+        "requesterUid",
+        "requesterEmail",
+        "requesterLegenda",
+        "type",
+        "targetDay",
+        "swapWithLegenda",
+        "swapWithDay",
+        "reason",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Service24hConfig": {
+      "title": "Service24hConfig",
+      "description": "Editable daily working hours (Mon-Thu and Fri) for the 24h shift reference calculator.",
+      "type": "object",
+      "properties": {
+        "chSegQui": { "type": "number" },
+        "chSex": { "type": "number" },
+        "maxSvc": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chSegQui", "chSex", "updatedAt"]
+    },
+    "Unavailability": {
+      "title": "Unavailability",
+      "description": "Supervisor unavailability period with start date, end date, reason category, and details.",
+      "type": "object",
+      "properties": {
+        "legenda": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "startDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "endDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "reason": { "type": "string", "enum": ["Curso", "Férias", "Missão", "Atestado", "TACF", "Insp Sau", "Pessoal", "Outro"] },
+        "situation": { "type": "string", "enum": ["previsto", "confirmado"] },
+        "details": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 100 },
+        "updatedByName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "legenda",
+        "startDate",
+        "endDate",
+        "reason",
+        "details",
+        "status",
+        "adminNote",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit log entry recording user actions, discarded after 3 months.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "escala",
+            "quantitativo",
+            "indisponibilidade",
+            "usuario",
+            "parametros",
+            "servico24h",
+            "agenda",
+            "sistema"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userEmail", "userName", "category", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Explicitly granted admin accounts."
+    },
+    "/team_members/{emailLower}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Authorized team members allowed to view operational schedule data."
+    },
+    "/settings/{configId}": {
+      "schema": { "$ref": "#/entities/GlobalSettings" },
+      "description": "Global unit configuration and CRTEC legend mapping."
+    },
+    "/roster/{memberId}": {
+      "schema": { "$ref": "#/entities/RosterMember" },
+      "description": "Non-PII operational supervisor list."
+    },
+    "/roster_private/{memberId}": {
+      "schema": { "$ref": "#/entities/RosterPrivate" },
+      "description": "PII-isolated supervisor contacts, SARAM, and Gmail addresses."
+    },
+    "/months/{monthKey}": {
+      "schema": { "$ref": "#/entities/MonthlySchedule" },
+      "description": "Monthly schedules, quotas, and original snapshots."
+    },
+    "/requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ScheduleRequest" },
+      "description": "Supervisor unavailability and shift swap requests."
+    },
+    "/service_24h/{configId}": {
+      "schema": { "$ref": "#/entities/Service24hConfig" },
+      "description": "Daily working hours configuration for the 24h service reference table."
+    },
+    "/unavailabilities/{unavailabilityId}": {
+      "schema": { "$ref": "#/entities/Unavailability" },
+      "description": "Date-range unavailability records automatically reflected on monthly schedules."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Audit trail of all record changes across the application."
+    }
+  }
+}

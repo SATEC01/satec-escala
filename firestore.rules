@@ -1,0 +1,428 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && ('email' in request.auth.token) && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 200 && key.matches('^[^/]+@[^/]+\\.[^/]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSuperAdmin() {
+      return isEmailVerified() && (
+        request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
+        (
+          exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())) &&
+          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.active == true &&
+          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.get('admin', false) == true
+        )
+      );
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        isSuperAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())) &&
+          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.active == true &&
+          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.role == 'admin'
+        )
+      );
+    }
+
+    function isAuthorizedMember() {
+      return isEmailVerified() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())) &&
+          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.active == true
+        )
+      );
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'addedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 200
+        && data.addedBy is string && data.addedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTeamMember(data) {
+      return data.keys().hasAll(['emailLower', 'legenda', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['emailLower', 'legenda', 'role', 'active', 'admin', 'createdAt', 'updatedAt'])
+        && data.emailLower is string && data.emailLower.size() >= 3 && data.emailLower.size() <= 200
+        && data.legenda is string && data.legenda.size() <= 8
+        && data.role in ['admin', 'supervisor']
+        && data.active is bool
+        && (!('admin' in data) || data.admin is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'escalante', 'escalanteAbrev', 'chTiop', 'chSti', 'chDt', 'cmte',
+          'efetivoTiop', 'chTurno', 'chExp', 'chInst',
+          'agendaConviteId', 'agendaEscalaId', 'calDescricao', 'calLocal',
+          'turnoInicio', 'turnoDuracaoHrs', 'agendaEscalaDuracaoHrs',
+          'crtecMap', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'escalante', 'escalanteAbrev', 'chTiop', 'chSti', 'chDt', 'cmte',
+          'efetivoTiop', 'chTurno', 'chExp', 'chInst',
+          'agendaConviteId', 'agendaEscalaId', 'calDescricao', 'calLocal',
+          'turnoInicio', 'turnoDuracaoHrs', 'agendaEscalaDuracaoHrs',
+          'crtecMap', 'updatedAt'
+        ])
+        && data.escalante is string && data.escalante.size() <= 200
+        && data.escalanteAbrev is string && data.escalanteAbrev.size() <= 120
+        && data.chTiop is string && data.chTiop.size() <= 200
+        && data.chSti is string && data.chSti.size() <= 200
+        && data.chDt is string && data.chDt.size() <= 200
+        && data.cmte is string && data.cmte.size() <= 200
+        && data.efetivoTiop is number && data.efetivoTiop >= 1 && data.efetivoTiop <= 100
+        && data.chTurno is number && data.chTurno >= 1 && data.chTurno <= 48
+        && data.chExp is number && data.chExp >= 0 && data.chExp <= 24
+        && data.chInst is number && data.chInst >= 0 && data.chInst <= 24
+        && data.agendaConviteId is string && data.agendaConviteId.size() <= 200
+        && data.agendaEscalaId is string && data.agendaEscalaId.size() <= 200
+        && data.calDescricao is string && data.calDescricao.size() <= 200
+        && data.calLocal is string && data.calLocal.size() <= 200
+        && data.turnoInicio is string && data.turnoInicio.size() <= 10
+        && data.turnoDuracaoHrs is number && data.turnoDuracaoHrs >= 1 && data.turnoDuracaoHrs <= 48
+        && data.agendaEscalaDuracaoHrs is number && data.agendaEscalaDuracaoHrs >= 1 && data.agendaEscalaDuracaoHrs <= 48
+        && data.crtecMap is list && data.crtecMap.size() <= 30
+        && (data.crtecMap.size() == 0 || data.crtecMap[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRosterMember(data) {
+      return data.keys().hasAll(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'role', 'sup', 'fixo', 'admin', 'updatedAt'])
+        && data.legenda is string && data.legenda.size() <= 1 && data.legenda.matches('^[A-Z]?$')
+        && data.nomeGuerra is string && data.nomeGuerra.size() >= 1 && data.nomeGuerra.size() <= 80
+        && data.grad is string && data.grad.size() <= 20
+        && data.esp is string && data.esp.size() <= 20
+        && data.ant is number && data.ant >= 0 && data.ant <= 999
+        && data.crtecCode is string && data.crtecCode.size() <= 10
+        && data.active is bool
+        && (!('role' in data) || data.role in ['admin', 'supervisor'])
+        && (!('sup' in data) || data.sup is bool)
+        && (!('fixo' in data) || data.fixo is bool)
+        && (!('admin' in data) || data.admin is bool)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRosterPrivate(data) {
+      return data.keys().hasAll(['saram', 'contato', 'email', 'emailLower', 'updatedAt'])
+        && data.keys().hasOnly(['saram', 'contato', 'email', 'emailLower', 'updatedAt'])
+        && data.saram is string && data.saram.size() <= 30
+        && data.contato is string && data.contato.size() <= 60
+        && data.email is string && data.email.size() <= 200
+        && data.emailLower is string && data.emailLower.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlySchedule(data) {
+      return data.keys().hasAll([
+          'monthKey', 'year', 'month', 'daysInMonth', 'status',
+          'days', 'quotas', 'hasOriginalSnapshot', 'originalDays',
+          'notes', 'updatedAt', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'monthKey', 'year', 'month', 'daysInMonth', 'status',
+          'days', 'quotas', 'hasOriginalSnapshot', 'originalDays',
+          'notes', 'baseShifts', 'unavailPerShift', 'updatedAt', 'updatedBy'
+        ])
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.year is number && data.year >= 2020 && data.year <= 2050
+        && data.month is number && data.month >= 1 && data.month <= 12
+        && data.daysInMonth is number && data.daysInMonth >= 28 && data.daysInMonth <= 31
+        && data.status in ['draft', 'published', 'archived']
+        && data.days is list && data.days.size() <= 31
+        && (data.days.size() == 0 || data.days[0] is map)
+        && data.quotas is list && data.quotas.size() <= 30
+        && (data.quotas.size() == 0 || data.quotas[0] is map)
+        && data.hasOriginalSnapshot is bool
+        && data.originalDays is list && data.originalDays.size() <= 31
+        && (data.originalDays.size() == 0 || data.originalDays[0] is map)
+        && data.notes is string && data.notes.size() <= 2000
+        && (!('baseShifts' in data) || (data.baseShifts is number && data.baseShifts >= 0 && data.baseShifts <= 31))
+        && (!('unavailPerShift' in data) || (data.unavailPerShift is number && (data.unavailPerShift == 4 || data.unavailPerShift == 5)))
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() <= 200;
+    }
+
+    function isValidScheduleRequest(data) {
+      return data.keys().hasAll([
+          'monthKey', 'requesterUid', 'requesterEmail', 'requesterLegenda',
+          'type', 'targetDay', 'swapWithLegenda', 'swapWithDay',
+          'reason', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'monthKey', 'requesterUid', 'requesterEmail', 'requesterLegenda',
+          'type', 'targetDay', 'swapWithLegenda', 'swapWithDay',
+          'reason', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ])
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.requesterUid is string && data.requesterUid.size() >= 1 && data.requesterUid.size() <= 128
+        && data.requesterEmail is string && data.requesterEmail.size() <= 200
+        && data.requesterLegenda is string && data.requesterLegenda.size() <= 8
+        && data.type in ['unavailability', 'swap']
+        && data.targetDay is number && data.targetDay >= 1 && data.targetDay <= 31
+        && data.swapWithLegenda is string && data.swapWithLegenda.size() <= 8
+        && data.swapWithDay is number && data.swapWithDay >= 0 && data.swapWithDay <= 31
+        && data.reason is string && data.reason.size() <= 500
+        && data.status in ['pending', 'approved', 'rejected', 'cancelled']
+        && data.adminNote is string && data.adminNote.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidService24h(data) {
+      return data.keys().hasAll(['chSegQui', 'chSex', 'updatedAt'])
+        && data.keys().hasOnly(['chSegQui', 'chSex', 'maxSvc', 'updatedAt'])
+        && data.chSegQui is number && data.chSegQui >= 0 && data.chSegQui <= 24
+        && data.chSex is number && data.chSex >= 0 && data.chSex <= 24
+        && (!('maxSvc' in data) || (data.maxSvc is number && data.maxSvc >= 1 && data.maxSvc <= 31))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnavailability(data) {
+      return data.keys().hasAll([
+          'legenda', 'startDate', 'endDate', 'reason', 'details',
+          'status', 'adminNote', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'legenda', 'startDate', 'endDate', 'reason', 'situation', 'details',
+          'status', 'adminNote', 'createdByUid', 'createdByName', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.legenda is string && data.legenda.size() >= 1 && data.legenda.size() <= 8
+        && data.startDate is string && data.startDate.size() == 10 && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.endDate is string && data.endDate.size() == 10 && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.endDate >= data.startDate
+        && data.reason in ['Curso', 'Férias', 'Missão', 'Atestado', 'TACF', 'Insp Sau', 'Pessoal', 'Outro']
+        && (!('situation' in data) || data.situation in ['previsto', 'confirmado'])
+        && data.details is string && data.details.size() <= 500
+        && data.status in ['pending', 'approved', 'rejected', 'cancelled']
+        && data.adminNote is string && data.adminNote.size() <= 500
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['uid', 'userEmail', 'userName', 'category', 'message', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'userEmail', 'userName', 'category', 'message', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.userEmail is string && data.userEmail.size() <= 200
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.category in ['escala', 'quantitativo', 'indisponibilidade', 'usuario', 'parametros', 'servico24h', 'agenda', 'sistema']
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isSuperAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isSuperAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /team_members/{emailLower} {
+      allow get: if isValidEmailKey(emailLower) && isEmailVerified() && (
+        isAuthorizedMember() || request.auth.token.email.lower() == emailLower
+      );
+      allow list: if isAuthorizedMember();
+      allow create: if isValidEmailKey(emailLower) && isSuperAdmin()
+        && isValidTeamMember(incoming())
+        && incoming().emailLower == emailLower
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidEmailKey(emailLower) && isSuperAdmin()
+        && isValidTeamMember(incoming())
+        && incoming().emailLower == existing().emailLower
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidEmailKey(emailLower) && isSuperAdmin()
+        && emailLower != 'tiopbsb@gmail.com';
+    }
+
+    match /settings/{configId} {
+      allow get: if isValidId(configId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(configId) && isAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && isAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /roster/{memberId} {
+      allow get: if isValidId(memberId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(memberId) && isSuperAdmin()
+        && isValidRosterMember(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId) && isSuperAdmin()
+        && isValidRosterMember(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(memberId) && isSuperAdmin();
+    }
+
+    match /roster_private/{memberId} {
+      allow get: if isValidId(memberId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(memberId) && isSuperAdmin()
+        && isValidRosterPrivate(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId) && isSuperAdmin()
+        && isValidRosterPrivate(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(memberId) && isSuperAdmin();
+    }
+
+    match /months/{monthKey} {
+      allow get: if isValidId(monthKey) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(monthKey) && isAdmin()
+        && isValidMonthlySchedule(incoming())
+        && incoming().monthKey == monthKey
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(monthKey) && isAdmin()
+        && isValidMonthlySchedule(incoming())
+        && incoming().monthKey == existing().monthKey
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(monthKey) && isAdmin();
+    }
+
+    match /requests/{requestId} {
+      allow get: if isValidId(requestId) && isAuthorizedMember() && (
+        isAdmin() || existing().requesterUid == request.auth.uid
+      );
+      allow list: if isAuthorizedMember() && (
+        isAdmin() || existing().requesterUid == request.auth.uid
+      );
+      allow create: if isValidId(requestId) && isAuthorizedMember()
+        && exists(/databases/$(database)/documents/months/$(incoming().monthKey))
+        && isValidScheduleRequest(incoming())
+        && incoming().requesterUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().adminNote == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isAuthorizedMember()
+        && isValidScheduleRequest(incoming())
+        && incoming().requesterUid == existing().requesterUid
+        && incoming().requesterEmail == existing().requesterEmail
+        && incoming().monthKey == existing().monthKey
+        && incoming().type == existing().type
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt'])) ||
+          (
+            existing().requesterUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /service_24h/{configId} {
+      allow get: if isValidId(configId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(configId) && isAdmin()
+        && isValidService24h(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && isAdmin()
+        && isValidService24h(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    match /unavailabilities/{unavailabilityId} {
+      allow get: if isValidId(unavailabilityId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(unavailabilityId) && isAuthorizedMember()
+        && isValidUnavailability(incoming())
+        && 'situation' in incoming()
+        && !('updatedByName' in incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().status in ['approved', 'pending']) ||
+          (
+            incoming().status == 'pending'
+            && incoming().adminNote == ''
+            && exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
+            && incoming().legenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
+          )
+        );
+      allow update: if isValidId(unavailabilityId) && isAuthorizedMember()
+        && isValidUnavailability(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().createdByUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedByName'])
+          )
+        );
+      allow delete: if isValidId(unavailabilityId) && isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(logId) && isAuthorizedMember()
+        && isValidAuditLog(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+  }
+}

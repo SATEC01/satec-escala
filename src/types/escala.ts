@@ -1,0 +1,209 @@
+export interface CrtecMapEntry {
+  tiop: string;
+  crtec: string;
+}
+
+export interface GlobalSettings {
+  escalante: string;
+  escalanteAbrev: string;
+  chTiop: string;
+  chSti: string;
+  chDt: string;
+  cmte: string;
+  efetivoTiop: number;
+  chTurno: number;
+  chExp: number;
+  chInst: number;
+  agendaConviteId: string;
+  agendaEscalaId: string;
+  calDescricao: string;
+  calLocal: string;
+  turnoInicio: string;
+  turnoDuracaoHrs: number;
+  agendaEscalaDuracaoHrs: number;
+  crtecMap: CrtecMapEntry[];
+}
+
+export interface RosterMember {
+  id: string;
+  legenda: string;
+  nomeGuerra: string;
+  grad: string;
+  esp: string;
+  ant: number;
+  crtecCode: string;
+  active: boolean;
+  role?: 'admin' | 'supervisor';
+  sup?: boolean;
+  fixo?: boolean;
+  admin?: boolean;
+}
+
+export interface RosterPrivate {
+  id: string;
+  saram: string;
+  contato: string;
+  email: string;
+  emailLower: string;
+}
+
+export interface RosterFull extends RosterMember {
+  saram: string;
+  contato: string;
+  email: string;
+  role: 'admin' | 'supervisor';
+  sup: boolean;
+  fixo: boolean;
+  admin: boolean;
+}
+
+export interface DayScheduleRow {
+  day: number; // 1..31
+  turno1: string; // Legenda
+  turno2: string; // Legenda
+  exp: string;    // Legendas separadas por espaço/vírgula
+  inst: string;   // Legendas
+  mis: string;    // Legendas em Missão
+  ind: string;    // Legendas Indisponíveis
+}
+
+export interface MemberMonthQuota {
+  legenda: string;
+  targetShifts: number; // Quantitativo E14
+  restrictionNote: string; // Quantitativo F14
+  unavailableDays: number[]; // Dias marcados no Quantitativo
+}
+
+export type MonthStatus = 'draft' | 'published' | 'archived';
+
+export interface MonthlySchedule {
+  monthKey: string; // YYYY-MM
+  year: number;
+  month: number; // 1..12
+  daysInMonth: number;
+  status: MonthStatus;
+  days: DayScheduleRow[];
+  quotas: MemberMonthQuota[];
+  hasOriginalSnapshot: boolean;
+  originalDays: DayScheduleRow[];
+  notes: string;
+  baseShifts?: number;
+  unavailPerShift?: number;
+  updatedBy: string;
+}
+
+export type RequestType = 'unavailability' | 'swap';
+export type RequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface ScheduleRequest {
+  id: string;
+  monthKey: string;
+  requesterUid: string;
+  requesterEmail: string;
+  requesterLegenda: string;
+  type: RequestType;
+  targetDay: number;
+  swapWithLegenda: string;
+  swapWithDay: number;
+  reason: string;
+  status: RequestStatus;
+  adminNote: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UserRoleInfo {
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  isAuthorized: boolean;
+  role: 'admin' | 'supervisor' | 'unauthorized';
+  legenda: string;
+  emailLower: string;
+}
+
+export type ConflictSeverity = 'dobra' | 'mis' | 'ind' | 'exp_inst';
+
+export interface CellConflict {
+  severity: ConflictSeverity;
+  label: string;
+  detail: string;
+}
+
+export interface MemberMonthStats {
+  legenda: string;
+  nomeGuerra: string;
+  grad: string;
+  esp: string;
+  ant: number;
+  scheduledShifts: number; // M
+  targetShifts: number;    // L
+  balance: number;         // J = M - L
+  saturdays: number;       // O
+  sundays: number;         // P
+  weekends: number;        // N = O + P
+  expDays: number;         // Q
+  instDays: number;        // R
+  totalHours: number;      // S = ROUND(M*CHTurno + Q*CHExp + R*CHInst)
+  serviceDays: number[];   // Dias escalados
+  minRestDays: number | null; // Menor folga entre serviços (V21)
+  restrictionNote: string;
+  unavailableDays: number[];
+}
+
+export interface Service24hConfig {
+  chSegQui: number;
+  chSex: number;
+  maxSvc: number;
+}
+
+export const UNAVAILABILITY_REASONS = [
+  'Curso',
+  'Férias',
+  'Missão',
+  'Atestado',
+  'TACF',
+  'Insp Sau',
+  'Pessoal',
+  'Outro',
+] as const;
+
+export type UnavailabilityReason = (typeof UNAVAILABILITY_REASONS)[number];
+
+export type UnavailabilitySituation = 'previsto' | 'confirmado';
+
+export interface UnavailabilityRecord {
+  id: string;
+  legenda: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  reason: UnavailabilityReason;
+  situation: UnavailabilitySituation;
+  details: string;
+  status: RequestStatus;
+  adminNote: string;
+  createdByUid: string;
+  createdByName?: string;
+  updatedByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type AuditLogCategory =
+  | 'escala'
+  | 'quantitativo'
+  | 'indisponibilidade'
+  | 'usuario'
+  | 'parametros'
+  | 'servico24h'
+  | 'agenda'
+  | 'sistema';
+
+export interface AuditLogEntry {
+  id: string;
+  uid: string;
+  userEmail: string;
+  userName: string;
+  category: AuditLogCategory;
+  message: string;
+  createdAt?: unknown;
+}

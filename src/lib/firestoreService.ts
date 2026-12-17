@@ -1,0 +1,1078 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  limit,
+  orderBy,
+  serverTimestamp,
+  Timestamp,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  isBootstrapAdminEmail,
+  OperationType,
+  handleFirestoreError,
+} from './auth';
+import type {
+  AuditLogCategory,
+  AuditLogEntry,
+  GlobalSettings,
+  MonthlySchedule,
+  RosterFull,
+  RosterMember,
+  RosterPrivate,
+  ScheduleRequest,
+  Service24hConfig,
+  UnavailabilityReason,
+  UnavailabilityRecord,
+  UnavailabilitySituation,
+  UserRoleInfo,
+} from '../types/escala';
+import { buildEmptyMonthDays, getDaysInMonth } from './scheduleEngine';
+
+export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+  escalante: 'Walter Robynson de Jesus Sobrinho - SO QSS BET',
+  escalanteAbrev: 'SO BET Robynson',
+  chTiop: 'Diego Fernandes Marques - 1º Ten QOENG ELN',
+  chSti: 'Leandro Moura Alves - Maj ELN',
+  chDt: 'André Luiz Mendes - Ten Cel QOECOM',
+  cmte: 'Leonardo Machado Guimarães - Cel QOAV',
+  efetivoTiop: 12,
+  chTurno: 24,
+  chExp: 4.5,
+  chInst: 4.5,
+  agendaConviteId: 'diq8fqutah2k969euf7kdcbjfo@group.calendar.google.com',
+  agendaEscalaId: 'bjmfrjn6a45ctgum0bpc3cslik@group.calendar.google.com',
+  calDescricao: 'Supervisão TIOP',
+  calLocal: 'CINDACTA I',
+  turnoInicio: '06:30',
+  turnoDuracaoHrs: 24,
+  agendaEscalaDuracaoHrs: 1,
+  crtecMap: [
+    { tiop: 'S', crtec: 'N' },
+    { tiop: 'G', crtec: 'U' },
+  ],
+};
+
+export const DEFAULT_INITIAL_ROSTER: Array<{
+  id: string;
+  legenda: string;
+  nomeGuerra: string;
+  grad: string;
+  esp: string;
+  ant: number;
+  crtecCode: string;
+  saram: string;
+  contato: string;
+  email: string;
+}> = [
+  {
+    id: 'mem-r',
+    legenda: 'R',
+    nomeGuerra: 'Robynson',
+    grad: 'SO',
+    esp: 'BET',
+    ant: 1,
+    crtecCode: 'R',
+    saram: '304570-6',
+    contato: '99988-4332',
+    email: 'walter@robynson.com',
+  },
+  {
+    id: 'mem-s',
+    legenda: 'S',
+    nomeGuerra: 'Sabrina',
+    grad: 'SO',
+    esp: 'BET',
+    ant: 2,
+    crtecCode: 'S',
+    saram: '396260-1',
+    contato: '2194-8363 / 98163-0920',
+    email: 'sabrina.bastos@gmail.com',
+  },
+  {
+    id: 'mem-l',
+    legenda: 'L',
+    nomeGuerra: 'Leandro',
+    grad: '1S',
+    esp: 'BET',
+    ant: 3,
+    crtecCode: 'L',
+    saram: '441158-7',
+    contato: '84 99191-1414',
+    email: 'leandro.87dias@gmail.com',
+  },
+  {
+    id: 'mem-i',
+    legenda: 'I',
+    nomeGuerra: 'Richard',
+    grad: '1S',
+    esp: 'BCO',
+    ant: 6,
+    crtecCode: 'I',
+    saram: '615692-4',
+    contato: '98133-7132',
+    email: 'rick007ster@gmail.com',
+  },
+  {
+    id: 'mem-g',
+    legenda: 'G',
+    nomeGuerra: 'Aguinaldo',
+    grad: '2S',
+    esp: 'SIN',
+    ant: 7,
+    crtecCode: 'G',
+    saram: '329427-7',
+    contato: '98432-2482',
+    email: 'aguinaldoans@gmail.com',
+  },
+  {
+    id: 'mem-j',
+    legenda: 'J',
+    nomeGuerra: 'Juliana Almeida',
+    grad: '2S',
+    esp: 'BET',
+    ant: 8,
+    crtecCode: 'J',
+    saram: '657695-8',
+    contato: '99502-0879',
+    email: 'julianalmeida15@gmail.com',
+  },
+  {
+    id: 'mem-u',
+    legenda: 'U',
+    nomeGuerra: 'Júlio',
+    grad: '2S',
+    esp: 'BET',
+    ant: 9,
+    crtecCode: 'U',
+    saram: '',
+    contato: '',
+    email: '',
+  },
+  {
+    id: 'mem-t',
+    legenda: 'T',
+    nomeGuerra: 'Tuasco',
+    grad: '2S',
+    esp: 'BET',
+    ant: 10,
+    crtecCode: 'T',
+    saram: '680540-0',
+    contato: '99556-3263',
+    email: 'tuasco232@gmail.com',
+  },
+  {
+    id: 'mem-c',
+    legenda: 'C',
+    nomeGuerra: 'Anna Carolina',
+    grad: '3S',
+    esp: 'BCO',
+    ant: 11,
+    crtecCode: 'C',
+    saram: '696564-4',
+    contato: '99891-8182',
+    email: 'annascordeiro@gmail.com',
+  },
+];
+
+export async function resolveUserRole(
+  uid: string,
+  email: string | null | undefined
+): Promise<UserRoleInfo> {
+  const emailLower = (email || '').trim().toLowerCase();
+  if (!emailLower) {
+    return {
+      isAdmin: false,
+      isSuperAdmin: false,
+      isAuthorized: false,
+      role: 'unauthorized',
+      legenda: '',
+      emailLower: '',
+    };
+  }
+
+  let isSuperAdmin = isBootstrapAdminEmail(emailLower);
+  let isAdmin = isSuperAdmin;
+  if (!isAdmin) {
+    try {
+      const adminDoc = await getDoc(doc(db, 'admins', uid));
+      if (adminDoc.exists()) {
+        isAdmin = true;
+      }
+    } catch {
+      // Not in admins collection or denied (expected for non-admins)
+    }
+  }
+
+  let teamLegenda = '';
+  let teamRole: 'admin' | 'supervisor' | null = null;
+  let teamActive = false;
+  let teamAdmin = false;
+
+  try {
+    const memberSnap = await getDoc(doc(db, 'team_members', emailLower));
+    if (memberSnap.exists()) {
+      const data = memberSnap.data();
+      teamLegenda = String(data.legenda || '');
+      teamRole = data.role === 'admin' ? 'admin' : 'supervisor';
+      teamActive = Boolean(data.active);
+      teamAdmin = Boolean(data.admin);
+    }
+  } catch (err) {
+    if (!isAdmin) {
+      handleFirestoreError(err, OperationType.GET, `team_members/${emailLower}`);
+    }
+  }
+
+  if (teamActive && teamAdmin) {
+    isSuperAdmin = true;
+    isAdmin = true;
+  }
+
+  if (isAdmin) {
+    return {
+      isAdmin: true,
+      isSuperAdmin,
+      isAuthorized: true,
+      role: 'admin',
+      legenda: teamLegenda,
+      emailLower,
+    };
+  }
+
+  if (teamActive && teamRole) {
+    return {
+      isAdmin: teamRole === 'admin',
+      isSuperAdmin: false,
+      isAuthorized: true,
+      role: teamRole,
+      legenda: teamLegenda,
+      emailLower,
+    };
+  }
+
+  return {
+    isAdmin: false,
+    isSuperAdmin: false,
+    isAuthorized: false,
+    role: 'unauthorized',
+    legenda: '',
+    emailLower,
+  };
+}
+
+export async function fetchGlobalSettings(): Promise<GlobalSettings | null> {
+  const path = 'settings/global';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'global'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      escalante: String(d.escalante || ''),
+      escalanteAbrev: String(d.escalanteAbrev || ''),
+      chTiop: String(d.chTiop || ''),
+      chSti: String(d.chSti || ''),
+      chDt: String(d.chDt || ''),
+      cmte: String(d.cmte || ''),
+      efetivoTiop: Number(d.efetivoTiop ?? 12),
+      chTurno: Number(d.chTurno ?? 24),
+      chExp: Number(d.chExp ?? 4.5),
+      chInst: Number(d.chInst ?? 4.5),
+      agendaConviteId: String(d.agendaConviteId || ''),
+      agendaEscalaId: String(d.agendaEscalaId || ''),
+      calDescricao: String(d.calDescricao || ''),
+      calLocal: String(d.calLocal || ''),
+      turnoInicio: String(d.turnoInicio || '06:30'),
+      turnoDuracaoHrs: Number(d.turnoDuracaoHrs ?? 24),
+      agendaEscalaDuracaoHrs: Number(d.agendaEscalaDuracaoHrs ?? 1),
+      crtecMap: Array.isArray(d.crtecMap) ? d.crtecMap : [],
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function saveGlobalSettings(
+  settings: GlobalSettings
+): Promise<void> {
+  const path = 'settings/global';
+  try {
+    await setDoc(doc(db, 'settings', 'global'), {
+      escalante: settings.escalante.slice(0, 200),
+      escalanteAbrev: settings.escalanteAbrev.slice(0, 120),
+      chTiop: settings.chTiop.slice(0, 200),
+      chSti: settings.chSti.slice(0, 200),
+      chDt: settings.chDt.slice(0, 200),
+      cmte: settings.cmte.slice(0, 200),
+      efetivoTiop: Number(settings.efetivoTiop),
+      chTurno: Number(settings.chTurno),
+      chExp: Number(settings.chExp),
+      chInst: Number(settings.chInst),
+      agendaConviteId: settings.agendaConviteId.slice(0, 200),
+      agendaEscalaId: settings.agendaEscalaId.slice(0, 200),
+      calDescricao: settings.calDescricao.slice(0, 200),
+      calLocal: settings.calLocal.slice(0, 200),
+      turnoInicio: settings.turnoInicio.slice(0, 10),
+      turnoDuracaoHrs: Number(settings.turnoDuracaoHrs),
+      agendaEscalaDuracaoHrs: Number(settings.agendaEscalaDuracaoHrs),
+      crtecMap: settings.crtecMap.slice(0, 30),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchRosterPublic(): Promise<RosterMember[]> {
+  const path = 'roster';
+  try {
+    const q = query(collection(db, 'roster'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          legenda: String(data.legenda || ''),
+          nomeGuerra: String(data.nomeGuerra || ''),
+          grad: String(data.grad || ''),
+          esp: String(data.esp || ''),
+          ant: Number(data.ant ?? 99),
+          crtecCode: String(data.crtecCode || data.legenda || ''),
+          active: Boolean(data.active ?? true),
+          role: (data.role === 'admin' ? 'admin' : 'supervisor') as
+            | 'admin'
+            | 'supervisor',
+          sup: data.sup !== undefined ? Boolean(data.sup) : true,
+          fixo: data.fixo !== undefined ? Boolean(data.fixo) : true,
+          admin: Boolean(data.admin),
+        };
+      })
+      .sort((a, b) => a.ant - b.ant);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export interface TeamMemberRecord {
+  emailLower: string;
+  legenda: string;
+  role: 'admin' | 'supervisor';
+  active: boolean;
+  admin: boolean;
+}
+
+export async function fetchTeamMembersRoles(): Promise<
+  Record<string, TeamMemberRecord>
+> {
+  const path = 'team_members';
+  try {
+    const q = query(collection(db, 'team_members'), limit(100));
+    const snap = await getDocs(q);
+    const map: Record<string, TeamMemberRecord> = {};
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const emailLower = String(data.emailLower || d.id).toLowerCase();
+      map[emailLower] = {
+        emailLower,
+        legenda: String(data.legenda || ''),
+        role: data.role === 'admin' ? 'admin' : 'supervisor',
+        active: Boolean(data.active ?? true),
+        admin: Boolean(data.admin),
+      };
+    });
+    return map;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export interface AdminCollectionRecord {
+  uid: string;
+  email: string;
+  addedBy: string;
+}
+
+export async function fetchAdminsCollection(): Promise<AdminCollectionRecord[]> {
+  const path = 'admins';
+  try {
+    const q = query(collection(db, 'admins'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: String(data.uid || d.id),
+        email: String(data.email || ''),
+        addedBy: String(data.addedBy || ''),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function fetchRosterPrivateAll(): Promise<
+  Record<string, RosterPrivate>
+> {
+  const path = 'roster_private';
+  try {
+    const q = query(collection(db, 'roster_private'), limit(100));
+    const snap = await getDocs(q);
+    const map: Record<string, RosterPrivate> = {};
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      map[d.id] = {
+        id: d.id,
+        saram: String(data.saram || ''),
+        contato: String(data.contato || ''),
+        email: String(data.email || ''),
+        emailLower: String(data.emailLower || ''),
+      };
+    });
+    return map;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
+  const id = member.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  const emailLower = member.email.trim().toLowerCase();
+  try {
+    const resolvedAdmin =
+      isBootstrapAdminEmail(emailLower) || Boolean(member.admin);
+    const resolvedRole: 'admin' | 'supervisor' =
+      resolvedAdmin || member.role === 'admin' ? 'admin' : 'supervisor';
+    const resolvedSup = member.sup !== false;
+    const cleanLegenda = member.legenda
+      .replace(/[^a-zA-Z]/g, '')
+      .toUpperCase()
+      .slice(0, 1);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'roster', id), {
+      legenda: cleanLegenda,
+      nomeGuerra: member.nomeGuerra.trim().slice(0, 80),
+      grad: member.grad.trim().slice(0, 20),
+      esp: member.esp.trim().slice(0, 20),
+      ant: Number(member.ant),
+      crtecCode: (member.crtecCode || cleanLegenda).trim().slice(0, 10),
+      active: Boolean(member.active),
+      role: resolvedRole,
+      sup: resolvedSup,
+      fixo: Boolean(member.fixo),
+      admin: resolvedAdmin,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'roster_private', id), {
+      saram: member.saram.trim().slice(0, 30),
+      contato: member.contato.trim().slice(0, 60),
+      email: member.email.trim().slice(0, 200),
+      emailLower: emailLower.slice(0, 200),
+      updatedAt: serverTimestamp(),
+    });
+    if (emailLower && /^[^/]+@[^/]+\.[^/]+$/.test(emailLower)) {
+      const teamRef = doc(db, 'team_members', emailLower);
+      const existingTeam = await getDoc(teamRef);
+      const teamLegenda = cleanLegenda;
+      if (existingTeam.exists()) {
+        batch.update(teamRef, {
+          legenda: teamLegenda,
+          role: resolvedRole,
+          active: Boolean(member.active),
+          admin: resolvedAdmin,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(teamRef, {
+          emailLower,
+          legenda: teamLegenda,
+          role: resolvedRole,
+          active: Boolean(member.active),
+          admin: resolvedAdmin,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `roster/${id}`);
+  }
+}
+
+export async function deleteRosterMemberFull(
+  memberId: string,
+  email?: string
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'roster', memberId));
+    batch.delete(doc(db, 'roster_private', memberId));
+    if (email) {
+      const emailLower = email.trim().toLowerCase();
+      if (emailLower && !isBootstrapAdminEmail(emailLower)) {
+        batch.delete(doc(db, 'team_members', emailLower));
+      }
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `roster/${memberId}`);
+  }
+}
+
+export async function saveRosterOrder(
+  items: Array<{ id: string; ant: number }>
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    for (const item of items) {
+      const id = item.id.replace(/[^a-zA-Z0-9_-]/g, '');
+      batch.update(doc(db, 'roster', id), {
+        ant: Number(item.ant),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'roster/reorder');
+  }
+}
+
+export async function seedInitialTIOPWorkspace(
+  adminEmail: string
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'settings', 'global'), {
+      ...DEFAULT_GLOBAL_SETTINGS,
+      updatedAt: serverTimestamp(),
+    });
+
+    for (const m of DEFAULT_INITIAL_ROSTER) {
+      const emailLower = m.email.trim().toLowerCase();
+      const initialAdmin = isBootstrapAdminEmail(emailLower);
+      const initialRole: 'admin' | 'supervisor' =
+        initialAdmin || m.legenda === 'R' ? 'admin' : 'supervisor';
+      batch.set(doc(db, 'roster', m.id), {
+        legenda: m.legenda,
+        nomeGuerra: m.nomeGuerra,
+        grad: m.grad,
+        esp: m.esp,
+        ant: m.ant,
+        crtecCode: m.crtecCode,
+        active: true,
+        role: initialRole,
+        sup: true,
+        fixo: true,
+        admin: initialAdmin,
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'roster_private', m.id), {
+        saram: m.saram,
+        contato: m.contato,
+        email: m.email,
+        emailLower,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (emailLower && /^[^/]+@[^/]+\.[^/]+$/.test(emailLower)) {
+        batch.set(doc(db, 'team_members', emailLower), {
+          emailLower,
+          legenda: m.legenda,
+          role: initialRole,
+          active: true,
+          admin: initialAdmin,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    // Create January 2027 skeleton matching Escala_2027.01
+    const monthKey = '2027-01';
+    const daysInMonth = getDaysInMonth(2027, 1);
+    batch.set(doc(db, 'months', monthKey), {
+      monthKey,
+      year: 2027,
+      month: 1,
+      daysInMonth,
+      status: 'draft',
+      days: buildEmptyMonthDays(daysInMonth),
+      quotas: DEFAULT_INITIAL_ROSTER.map((m, idx) => ({
+        legenda: m.legenda,
+        targetShifts: idx < 4 ? 4 : 3,
+        restrictionNote: '',
+        unavailableDays: [],
+      })),
+      hasOriginalSnapshot: false,
+      originalDays: [],
+      notes: '',
+      baseShifts: DEFAULT_SERVICE_24H.maxSvc,
+      unavailPerShift: 5,
+      updatedAt: serverTimestamp(),
+      updatedBy: adminEmail.slice(0, 200),
+    });
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'seed_initial_tiop');
+  }
+}
+
+export async function fetchAllMonths(): Promise<MonthlySchedule[]> {
+  const path = 'months';
+  try {
+    const q = query(collection(db, 'months'), orderBy('monthKey', 'asc'), limit(60));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        monthKey: String(data.monthKey || d.id),
+        year: Number(data.year),
+        month: Number(data.month),
+        daysInMonth: Number(data.daysInMonth),
+        status: (data.status as MonthlySchedule['status']) || 'draft',
+        days: Array.isArray(data.days) ? data.days : [],
+        quotas: Array.isArray(data.quotas) ? data.quotas : [],
+        hasOriginalSnapshot: Boolean(data.hasOriginalSnapshot),
+        originalDays: Array.isArray(data.originalDays) ? data.originalDays : [],
+        notes: String(data.notes || ''),
+        baseShifts:
+          data.baseShifts !== undefined ? Number(data.baseShifts) : undefined,
+        unavailPerShift:
+          data.unavailPerShift === 4 || data.unavailPerShift === 5
+            ? data.unavailPerShift
+            : undefined,
+        updatedBy: String(data.updatedBy || ''),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveMonthlySchedule(
+  schedule: MonthlySchedule
+): Promise<void> {
+  const path = `months/${schedule.monthKey}`;
+  try {
+    await setDoc(doc(db, 'months', schedule.monthKey), {
+      monthKey: schedule.monthKey,
+      year: Number(schedule.year),
+      month: Number(schedule.month),
+      daysInMonth: Number(schedule.daysInMonth),
+      status: schedule.status,
+      days: schedule.days.slice(0, 31),
+      quotas: schedule.quotas.slice(0, 30),
+      hasOriginalSnapshot: Boolean(schedule.hasOriginalSnapshot),
+      originalDays: schedule.originalDays.slice(0, 31),
+      notes: (schedule.notes || '').slice(0, 2000),
+      baseShifts: Math.min(
+        31,
+        Math.max(0, Math.round(Number(schedule.baseShifts ?? 0)))
+      ),
+      unavailPerShift: schedule.unavailPerShift === 4 ? 4 : 5,
+      updatedAt: serverTimestamp(),
+      updatedBy: (auth.currentUser?.email || schedule.updatedBy || '').slice(
+        0,
+        200
+      ),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchRequests(
+  isAdmin: boolean,
+  uid: string
+): Promise<ScheduleRequest[]> {
+  const path = 'requests';
+  try {
+    const q = isAdmin
+      ? query(
+          collection(db, 'requests'),
+          orderBy('createdAt', 'desc'),
+          limit(60)
+        )
+      : query(
+          collection(db, 'requests'),
+          where('requesterUid', '==', uid),
+          limit(40)
+        );
+    const snap = await getDocs(q);
+    const items: ScheduleRequest[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        monthKey: String(data.monthKey || ''),
+        requesterUid: String(data.requesterUid || ''),
+        requesterEmail: String(data.requesterEmail || ''),
+        requesterLegenda: String(data.requesterLegenda || ''),
+        type: data.type === 'swap' ? 'swap' : 'unavailability',
+        targetDay: Number(data.targetDay ?? 1),
+        swapWithLegenda: String(data.swapWithLegenda || ''),
+        swapWithDay: Number(data.swapWithDay ?? 0),
+        reason: String(data.reason || ''),
+        status: data.status || 'pending',
+        adminNote: String(data.adminNote || ''),
+        createdAt: data.createdAt,
+        updatedAt: data.updatedAt,
+      };
+    });
+    if (!isAdmin) {
+      items.sort((a, b) => {
+        const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        return tb - ta;
+      });
+    }
+    return items;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createScheduleRequest(payload: {
+  monthKey: string;
+  requesterUid: string;
+  requesterEmail: string;
+  requesterLegenda: string;
+  type: 'unavailability' | 'swap';
+  targetDay: number;
+  swapWithLegenda: string;
+  swapWithDay: number;
+  reason: string;
+}): Promise<string> {
+  const id = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `requests/${id}`;
+  try {
+    await setDoc(doc(db, 'requests', id), {
+      monthKey: payload.monthKey,
+      requesterUid: payload.requesterUid,
+      requesterEmail: payload.requesterEmail.slice(0, 200),
+      requesterLegenda: payload.requesterLegenda.slice(0, 8),
+      type: payload.type,
+      targetDay: Number(payload.targetDay),
+      swapWithLegenda: payload.swapWithLegenda.slice(0, 8),
+      swapWithDay: Number(payload.swapWithDay),
+      reason: payload.reason.trim().slice(0, 500),
+      status: 'pending',
+      adminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateRequestStatus(
+  requestId: string,
+  status: 'approved' | 'rejected' | 'cancelled',
+  adminNote?: string
+): Promise<void> {
+  const path = `requests/${requestId}`;
+  try {
+    const updates: Record<string, unknown> = {
+      status,
+      updatedAt: serverTimestamp(),
+    };
+    if (adminNote !== undefined) {
+      updates.adminNote = adminNote.slice(0, 500);
+    }
+    await updateDoc(doc(db, 'requests', requestId), updates);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMonthSchedule(monthKey: string): Promise<void> {
+  const path = `months/${monthKey}`;
+  try {
+    await deleteDoc(doc(db, 'months', monthKey));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export const DEFAULT_SERVICE_24H: Service24hConfig = {
+  chSegQui: 6.5,
+  chSex: 4,
+  maxSvc: 7,
+};
+
+export async function fetchService24hConfig(): Promise<Service24hConfig> {
+  const path = 'service_24h/global';
+  try {
+    const snap = await getDoc(doc(db, 'service_24h', 'global'));
+    if (!snap.exists()) return DEFAULT_SERVICE_24H;
+    const d = snap.data();
+    return {
+      chSegQui: Number(d.chSegQui ?? 6.5),
+      chSex: Number(d.chSex ?? 4),
+      maxSvc: Number(d.maxSvc ?? 7),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function saveService24hConfig(
+  cfg: Service24hConfig
+): Promise<void> {
+  const path = 'service_24h/global';
+  try {
+    await setDoc(doc(db, 'service_24h', 'global'), {
+      chSegQui: Math.min(24, Math.max(0, Number(cfg.chSegQui) || 0)),
+      chSex: Math.min(24, Math.max(0, Number(cfg.chSex) || 0)),
+      maxSvc: Math.min(31, Math.max(1, Math.round(Number(cfg.maxSvc) || 7))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+function mapUnavailabilityDoc(
+  id: string,
+  data: Record<string, unknown>
+): UnavailabilityRecord {
+  return {
+    id,
+    legenda: String(data.legenda || ''),
+    startDate: String(data.startDate || ''),
+    endDate: String(data.endDate || ''),
+    reason: (data.reason as UnavailabilityReason) || 'Outro',
+    situation: data.situation === 'previsto' ? 'previsto' : 'confirmado',
+    details: String(data.details || ''),
+    status: (data.status as UnavailabilityRecord['status']) || 'pending',
+    adminNote: String(data.adminNote || ''),
+    createdByUid: String(data.createdByUid || ''),
+    createdByName: data.createdByName ? String(data.createdByName) : undefined,
+    updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+  };
+}
+
+export async function fetchUnavailabilities(
+  _isAdmin: boolean,
+  _uid: string
+): Promise<UnavailabilityRecord[]> {
+  const path = 'unavailabilities';
+  try {
+    const q = query(
+      collection(db, 'unavailabilities'),
+      orderBy('startDate', 'desc'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapUnavailabilityDoc(d.id, d.data()));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createUnavailability(payload: {
+  legenda: string;
+  startDate: string;
+  endDate: string;
+  reason: UnavailabilityReason;
+  situation: UnavailabilitySituation;
+  details: string;
+  createdByUid: string;
+  createdByName: string;
+  status: 'approved' | 'pending';
+}): Promise<string> {
+  const id = `ind_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `unavailabilities/${id}`;
+  try {
+    await setDoc(doc(db, 'unavailabilities', id), {
+      legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
+      startDate: payload.startDate,
+      endDate: payload.endDate,
+      reason: payload.reason,
+      situation: payload.situation,
+      details: payload.details.trim().slice(0, 500),
+      status: payload.status,
+      adminNote: '',
+      createdByUid: payload.createdByUid,
+      createdByName: payload.createdByName.trim().slice(0, 100),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateUnavailabilityStatus(
+  id: string,
+  status: 'approved' | 'rejected' | 'cancelled',
+  adminNote?: string,
+  updatedByName?: string
+): Promise<void> {
+  const path = `unavailabilities/${id}`;
+  try {
+    const updates: Record<string, unknown> = {
+      status,
+      updatedAt: serverTimestamp(),
+    };
+    if (adminNote !== undefined) {
+      updates.adminNote = adminNote.slice(0, 500);
+    }
+    if (updatedByName !== undefined) {
+      updates.updatedByName = updatedByName.trim().slice(0, 100);
+    }
+    await updateDoc(doc(db, 'unavailabilities', id), updates);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUnavailability(
+  id: string,
+  payload: {
+    legenda: string;
+    startDate: string;
+    endDate: string;
+    reason: UnavailabilityReason;
+    situation: UnavailabilitySituation;
+    details: string;
+    updatedByName?: string;
+  }
+): Promise<void> {
+  const path = `unavailabilities/${id}`;
+  try {
+    const updates: Record<string, unknown> = {
+      legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
+      startDate: payload.startDate,
+      endDate: payload.endDate,
+      reason: payload.reason,
+      situation: payload.situation,
+      details: payload.details.trim().slice(0, 500),
+      updatedAt: serverTimestamp(),
+    };
+    if (payload.updatedByName !== undefined) {
+      updates.updatedByName = payload.updatedByName.trim().slice(0, 100);
+    }
+    await updateDoc(doc(db, 'unavailabilities', id), updates);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUnavailability(id: string): Promise<void> {
+  const path = `unavailabilities/${id}`;
+  try {
+    await deleteDoc(doc(db, 'unavailabilities', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function getAuditLogCutoffDate(): Date {
+  const cutoff = new Date();
+  cutoff.setMonth(cutoff.getMonth() - 3);
+  return cutoff;
+}
+
+export async function recordAuditLog(payload: {
+  uid: string;
+  userEmail: string;
+  userName: string;
+  category: AuditLogCategory;
+  message: string;
+}): Promise<void> {
+  const msg = payload.message.trim().slice(0, 600);
+  if (!msg || !payload.uid) return;
+  const id = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    await setDoc(doc(db, 'audit_logs', id), {
+      uid: payload.uid.slice(0, 128),
+      userEmail: payload.userEmail.trim().slice(0, 200),
+      userName: (payload.userName.trim() || 'Usuário').slice(0, 100),
+      category: payload.category,
+      message: msg,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.error('Erro ao registrar log de auditoria:', err);
+  }
+}
+
+export async function pruneExpiredAuditLogs(): Promise<number> {
+  try {
+    const cutoff = Timestamp.fromDate(getAuditLogCutoffDate());
+    const q = query(
+      collection(db, 'audit_logs'),
+      where('createdAt', '<', cutoff),
+      limit(150)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return 0;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => {
+      batch.delete(d.ref);
+    });
+    await batch.commit();
+    return snap.size;
+  } catch (err) {
+    console.error('Erro ao descartar logs antigos:', err);
+    return 0;
+  }
+}
+
+export async function fetchAuditLogs(): Promise<{
+  logs: AuditLogEntry[];
+  prunedCount: number;
+}> {
+  const path = 'audit_logs';
+  try {
+    const prunedCount = await pruneExpiredAuditLogs();
+    const cutoffMs = getAuditLogCutoffDate().getTime();
+    const q = query(
+      collection(db, 'audit_logs'),
+      orderBy('createdAt', 'desc'),
+      limit(300)
+    );
+    const snap = await getDocs(q);
+    const logs: AuditLogEntry[] = [];
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const ts = data.createdAt as { toDate?: () => Date; seconds?: number } | undefined;
+      const ms =
+        typeof ts?.toDate === 'function'
+          ? ts.toDate().getTime()
+          : typeof ts?.seconds === 'number'
+          ? ts.seconds * 1000
+          : Date.now();
+      if (ms < cutoffMs) return;
+      logs.push({
+        id: d.id,
+        uid: String(data.uid || ''),
+        userEmail: String(data.userEmail || ''),
+        userName: String(data.userName || 'Usuário'),
+        category: (data.category as AuditLogCategory) || 'sistema',
+        message: String(data.message || ''),
+        createdAt: data.createdAt,
+      });
+    });
+    return { logs, prunedCount };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}

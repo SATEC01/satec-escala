@@ -1,0 +1,1149 @@
+import React, { useEffect, useState } from 'react';
+import { Save, Plus, Trash2, GripVertical } from 'lucide-react';
+import type { GlobalSettings, RosterFull } from '../../types/escala';
+import { isBootstrapAdminEmail } from '../../lib/auth';
+
+interface UnlinkedDbAccount {
+  source: 'team_members' | 'admins';
+  email: string;
+  legenda: string;
+  role: 'admin' | 'supervisor';
+  admin: boolean;
+  active: boolean;
+}
+
+interface SettingsAndRosterViewProps {
+  settings: GlobalSettings;
+  roster: RosterFull[];
+  unlinkedDbAccounts?: UnlinkedDbAccount[];
+  isAdmin: boolean;
+  canManageUsers: boolean;
+  onSaveSettings: (updated: GlobalSettings) => Promise<void>;
+  onSaveMember: (member: RosterFull) => Promise<void>;
+  onDeleteMember: (memberId: string, email?: string) => Promise<void>;
+  onReorderRoster: (ordered: RosterFull[]) => Promise<void>;
+}
+
+function formatSaveError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.error) {
+      return `${parsed.error}${parsed.path ? ` (${parsed.path})` : ''}`;
+    }
+  } catch {
+    // not JSON
+  }
+  return raw || 'Erro ao salvar dados no Firestore.';
+}
+
+export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
+  settings,
+  roster,
+  unlinkedDbAccounts = [],
+  isAdmin,
+  canManageUsers,
+  onSaveSettings,
+  onSaveMember,
+  onDeleteMember,
+  onReorderRoster,
+}) => {
+  const [draftSettings, setDraftSettings] = useState<GlobalSettings>(settings);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+
+  const [orderedRoster, setOrderedRoster] = useState<RosterFull[]>(roster);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [savingRowId, setSavingRowId] = useState<string | null>(null);
+  const [rosterMsg, setRosterMsg] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const [editingMember, setEditingMember] = useState<RosterFull | null>(null);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [isSavingMember, setIsSavingMember] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isDeletingMember, setIsDeletingMember] = useState(false);
+
+  useEffect(() => {
+    setOrderedRoster(roster);
+  }, [roster]);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setIsSavingSettings(true);
+    setSettingsMsg(null);
+    try {
+      await onSaveSettings(draftSettings);
+      setSettingsMsg('Parâmetros atualizados na nuvem.');
+      setTimeout(() => setSettingsMsg(null), 3000);
+    } finally {
+      setIsSavingSettings(false);
+    }
+  };
+
+  const handleAddNewMember = () => {
+    if (!canManageUsers) return;
+    setConfirmDelete(false);
+    setMemberError(null);
+    const nextAnt =
+      orderedRoster.length > 0
+        ? Math.max(...orderedRoster.map((m) => m.ant)) + 1
+        : 1;
+    setEditingMember({
+      id: `mem-${Date.now()}`,
+      legenda: '',
+      nomeGuerra: '',
+      grad: '2S',
+      esp: 'BET',
+      ant: nextAnt,
+      crtecCode: '',
+      active: true,
+      role: 'supervisor',
+      sup: true,
+      fixo: true,
+      admin: false,
+      saram: '',
+      contato: '',
+      email: '',
+    });
+  };
+
+  const handleSaveMemberSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !canManageUsers ||
+      !editingMember ||
+      !editingMember.nomeGuerra.trim()
+    ) {
+      return;
+    }
+    setIsSavingMember(true);
+    setMemberError(null);
+    setRosterMsg(null);
+    try {
+      await onSaveMember(editingMember);
+      setEditingMember(null);
+      setConfirmDelete(false);
+      setRosterMsg({
+        type: 'success',
+        text: 'Usuário salvo na base de dados.',
+      });
+      setTimeout(() => setRosterMsg(null), 4000);
+    } catch (err) {
+      setMemberError(formatSaveError(err));
+    } finally {
+      setIsSavingMember(false);
+    }
+  };
+
+  const handleDeleteFromModal = async () => {
+    if (!canManageUsers || !editingMember) return;
+    setIsDeletingMember(true);
+    setMemberError(null);
+    setRosterMsg(null);
+    try {
+      await onDeleteMember(editingMember.id, editingMember.email);
+      setEditingMember(null);
+      setConfirmDelete(false);
+      setRosterMsg({
+        type: 'success',
+        text: 'Usuário removido da base de dados.',
+      });
+      setTimeout(() => setRosterMsg(null), 4000);
+    } catch (err) {
+      setMemberError(formatSaveError(err));
+    } finally {
+      setIsDeletingMember(false);
+    }
+  };
+
+  const handleInlineFieldUpdate = async (
+    member: RosterFull,
+    patch: Partial<Pick<RosterFull, 'role' | 'sup' | 'fixo' | 'admin'>>
+  ) => {
+    if (!canManageUsers) return;
+    const nextPatch = { ...patch };
+    if (nextPatch.admin === true) {
+      nextPatch.role = 'admin';
+    }
+    const updated: RosterFull = { ...member, ...nextPatch };
+    setOrderedRoster((prev) =>
+      prev.map((m) => (m.id === member.id ? updated : m))
+    );
+    setSavingRowId(member.id);
+    setRosterMsg(null);
+    try {
+      await onSaveMember(updated);
+    } catch (err) {
+      setOrderedRoster(roster);
+      setRosterMsg({
+        type: 'error',
+        text: `Não foi possível atualizar: ${formatSaveError(err)}`,
+      });
+    } finally {
+      setSavingRowId(null);
+    }
+  };
+
+  const handleDropRow = async (targetId: string) => {
+    if (!canManageUsers || !draggedId || draggedId === targetId) {
+      setDraggedId(null);
+      setDragOverId(null);
+      return;
+    }
+
+    const fromIdx = orderedRoster.findIndex((m) => m.id === draggedId);
+    const toIdx = orderedRoster.findIndex((m) => m.id === targetId);
+    if (fromIdx === -1 || toIdx === -1) {
+      setDraggedId(null);
+      setDragOverId(null);
+      return;
+    }
+
+    const next = [...orderedRoster];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    const reindexed = next.map((m, idx) => ({ ...m, ant: idx + 1 }));
+
+    setOrderedRoster(reindexed);
+    setDraggedId(null);
+    setDragOverId(null);
+    await onReorderRoster(reindexed);
+  };
+
+  const isExistingMember = editingMember
+    ? orderedRoster.some((r) => r.id === editingMember.id)
+    : false;
+  const isBootstrapMember = editingMember
+    ? isBootstrapAdminEmail(editingMember.email)
+    : false;
+
+  return (
+    <div className="space-y-8">
+      {/* Roster Management */}
+      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Usuários e Efetivo (Legenda)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {canManageUsers
+                ? 'Arraste as linhas para definir a ordem de antiguidade. O e-mail Gmail libera o acesso e envia convites na Agenda.'
+                : 'Somente usuários administradores podem cadastrar, editar ou reordenar usuários.'}
+            </p>
+          </div>
+          {canManageUsers && (
+            <button
+              type="button"
+              onClick={handleAddNewMember}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Adicionar usuário</span>
+            </button>
+          )}
+        </div>
+
+        {rosterMsg && (
+          <div
+            className={`mx-6 mt-4 p-3 rounded-lg border text-xs font-medium ${
+              rosterMsg.type === 'error'
+                ? 'bg-red-50 border-red-200 text-red-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
+            {rosterMsg.text}
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                {canManageUsers && (
+                  <th className="py-2.5 pl-3 pr-1 w-8" aria-label="Ordenar" />
+                )}
+                <th className="py-2.5 px-3 text-center">Leg</th>
+                <th className="py-2.5 px-3">Grad / Esp</th>
+                <th className="py-2.5 px-3">Nome de Guerra</th>
+                <th className="py-2.5 px-3">SARAM</th>
+                <th className="py-2.5 px-3">Gmail</th>
+                <th className="py-2.5 px-3 text-center">Admin</th>
+                <th className="py-2.5 px-3 text-center">Escalante</th>
+                <th className="py-2.5 px-3 text-center">Supervisor</th>
+                <th className="py-2.5 px-3 text-center">Fixo</th>
+                {canManageUsers && (
+                  <th className="py-2.5 px-4 text-right">Ações</th>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {orderedRoster.map((m) => {
+                const isBootstrap = isBootstrapAdminEmail(m.email);
+                const isMemberAdmin = isBootstrap || Boolean(m.admin);
+                const isEscalante = isMemberAdmin || m.role === 'admin';
+                const isSup = m.sup !== false;
+                const isFixo = m.fixo !== false;
+                const isDragging = draggedId === m.id;
+                const isDragOver = dragOverId === m.id && draggedId !== m.id;
+                const isRowBusy = savingRowId === m.id;
+
+                return (
+                  <tr
+                    key={m.id}
+                    draggable={canManageUsers}
+                    onDragStart={(e) => {
+                      if (!canManageUsers) return;
+                      setDraggedId(m.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', m.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!canManageUsers) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverId !== m.id) {
+                        setDragOverId(m.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (!canManageUsers) return;
+                      if (dragOverId === m.id) {
+                        setDragOverId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!canManageUsers) return;
+                      e.preventDefault();
+                      void handleDropRow(m.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedId(null);
+                      setDragOverId(null);
+                    }}
+                    className={`transition-colors ${
+                      isDragging
+                        ? 'opacity-40 bg-slate-100'
+                        : isDragOver
+                        ? 'bg-teal-50/70 outline outline-1 outline-teal-500'
+                        : !m.active
+                        ? 'bg-slate-50/60 text-slate-400 hover:bg-slate-50'
+                        : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    {canManageUsers && (
+                      <td
+                        className="py-2.5 pl-3 pr-1 text-slate-400 cursor-grab active:cursor-grabbing"
+                        title="Arraste para alterar a antiguidade"
+                      >
+                        <GripVertical className="w-4 h-4" />
+                      </td>
+                    )}
+                    <td className="py-2.5 px-3 text-center font-mono font-bold text-teal-800">
+                      {m.legenda || '—'}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-700">
+                      {m.grad} {m.esp}
+                    </td>
+                    <td className="py-2.5 px-3 font-medium text-slate-900">
+                      <span>{m.nomeGuerra}</span>
+                      {!m.active && (
+                        <span className="ml-1.5 text-[10px] text-slate-400 font-normal">
+                          Inativo
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-600">
+                      {m.saram || '—'}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-600">
+                      {m.email || '—'}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      {canManageUsers ? (
+                        <select
+                          value={isMemberAdmin ? 'sim' : 'nao'}
+                          disabled={isBootstrap || isRowBusy}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onChange={(e) => {
+                            const nextAdmin = e.target.value === 'sim';
+                            void handleInlineFieldUpdate(m, {
+                              admin: nextAdmin,
+                              ...(nextAdmin ? { role: 'admin' } : {}),
+                            });
+                          }}
+                          title={
+                            isBootstrap
+                              ? 'Administrador principal não pode ser alterado'
+                              : 'Concede acesso total, incluindo gestão de usuários'
+                          }
+                          aria-label={`Admin ${m.nomeGuerra}`}
+                          className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
+                            isMemberAdmin
+                              ? 'bg-indigo-50 border-indigo-200 text-indigo-800 font-semibold'
+                              : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <option value="sim">Sim</option>
+                          <option value="nao">Não</option>
+                        </select>
+                      ) : (
+                        <span
+                          className={
+                            isMemberAdmin
+                              ? 'text-indigo-800 font-semibold'
+                              : 'text-slate-600'
+                          }
+                        >
+                          {isMemberAdmin ? 'Sim' : 'Não'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      {canManageUsers ? (
+                        <select
+                          value={isEscalante ? 'sim' : 'nao'}
+                          disabled={isBootstrap || isMemberAdmin || isRowBusy}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            void handleInlineFieldUpdate(m, {
+                              role:
+                                e.target.value === 'sim'
+                                  ? 'admin'
+                                  : 'supervisor',
+                            })
+                          }
+                          title={
+                            isBootstrap || isMemberAdmin
+                              ? 'Administradores já possuem acesso de Escalante'
+                              : 'Definir se é Escalante'
+                          }
+                          aria-label={`Escalante ${m.nomeGuerra}`}
+                          className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
+                            isEscalante
+                              ? 'bg-teal-50 border-teal-200 text-teal-800 font-semibold'
+                              : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <option value="sim">Sim</option>
+                          <option value="nao">Não</option>
+                        </select>
+                      ) : (
+                        <span
+                          className={
+                            isEscalante
+                              ? 'text-teal-800 font-semibold'
+                              : 'text-slate-600'
+                          }
+                        >
+                          {isEscalante ? 'Sim' : 'Não'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      {canManageUsers ? (
+                        <select
+                          value={isSup ? 'sim' : 'nao'}
+                          disabled={isRowBusy}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            void handleInlineFieldUpdate(m, {
+                              sup: e.target.value === 'sim',
+                            })
+                          }
+                          title="Definir se concorre à escala de Supervisor"
+                          aria-label={`Supervisor ${m.nomeGuerra}`}
+                          className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
+                            isSup
+                              ? 'bg-teal-50 border-teal-200 text-teal-800 font-semibold'
+                              : 'bg-slate-100 border-slate-200 text-slate-500'
+                          }`}
+                        >
+                          <option value="sim">Sim</option>
+                          <option value="nao">Não</option>
+                        </select>
+                      ) : (
+                        <span
+                          className={
+                            isSup
+                              ? 'text-teal-800 font-semibold'
+                              : 'text-slate-500'
+                          }
+                        >
+                          {isSup ? 'Sim' : 'Não'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      {!isSup ? (
+                        <span
+                          className="text-slate-400"
+                          title="Não concorre à escala"
+                        >
+                          —
+                        </span>
+                      ) : canManageUsers ? (
+                        <select
+                          value={isFixo ? 'sim' : 'nao'}
+                          disabled={isRowBusy}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            void handleInlineFieldUpdate(m, {
+                              fixo: e.target.value === 'sim',
+                            })
+                          }
+                          aria-label={`Fixo ${m.nomeGuerra}`}
+                          className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
+                            isFixo
+                              ? 'bg-white border-slate-200 text-slate-800 font-medium'
+                              : 'bg-amber-50 border-amber-200 text-amber-800 font-medium'
+                          }`}
+                        >
+                          <option value="sim">Sim</option>
+                          <option value="nao">Não</option>
+                        </select>
+                      ) : (
+                        <span
+                          className={
+                            isFixo
+                              ? 'text-slate-700 font-medium'
+                              : 'text-amber-800 font-medium'
+                          }
+                        >
+                          {isFixo ? 'Sim' : 'Não'}
+                        </span>
+                      )}
+                    </td>
+                    {canManageUsers && (
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={() => {
+                            setConfirmDelete(false);
+                            setMemberError(null);
+                            setEditingMember({ ...m });
+                          }}
+                          className="text-teal-700 hover:underline cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {canManageUsers && unlinkedDbAccounts.length > 0 && (
+          <div className="border-t border-slate-200 bg-amber-50/50 px-6 py-4 space-y-2.5 text-xs">
+            <div className="font-semibold text-amber-900">
+              Contas encontradas na base sem vínculo na lista acima ({unlinkedDbAccounts.length})
+            </div>
+            <div className="divide-y divide-amber-200/70 rounded-lg border border-amber-200 bg-white">
+              {unlinkedDbAccounts.map((acc) => (
+                <div
+                  key={`${acc.source}-${acc.email}`}
+                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-medium text-slate-900">
+                      {acc.email}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                      {acc.admin
+                        ? 'Admin'
+                        : acc.role === 'admin'
+                        ? 'Escalante'
+                        : 'Supervisor'}
+                    </span>
+                    <span className="text-[11px] text-slate-500 font-mono">
+                      ({acc.source})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      setMemberError(null);
+                      const nextAnt =
+                        orderedRoster.length > 0
+                          ? Math.max(...orderedRoster.map((m) => m.ant)) + 1
+                          : 1;
+                      setEditingMember({
+                        id: `mem-${Date.now()}`,
+                        legenda: acc.legenda.slice(0, 1).toUpperCase(),
+                        nomeGuerra: acc.email.split('@')[0] || 'Admin',
+                        grad: '',
+                        esp: '',
+                        ant: nextAnt,
+                        crtecCode: '',
+                        active: acc.active,
+                        role: acc.admin ? 'admin' : acc.role,
+                        sup: false,
+                        fixo: false,
+                        admin: acc.admin,
+                        saram: '',
+                        contato: '',
+                        email: acc.email,
+                      });
+                    }}
+                    className="px-3 py-1.5 font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 cursor-pointer"
+                  >
+                    Cadastrar na lista
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Global Parameters & CRTEC Map */}
+      <form
+        onSubmit={handleSaveSettings}
+        className="rounded-xl border border-slate-200 bg-white p-6 space-y-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Parâmetros da Unidade, Agenda e CRTEC
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Parâmetros gerais de assinatura, agendas e tradução CRTEC.
+            </p>
+          </div>
+          {isAdmin ? (
+            <button
+              type="submit"
+              disabled={isSavingSettings}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isSavingSettings ? 'Salvando...' : 'Salvar parâmetros'}</span>
+            </button>
+          ) : (
+            <span className="text-xs text-slate-500">
+              Somente o Escalante pode alterar estes parâmetros.
+            </span>
+          )}
+        </div>
+
+        {settingsMsg && (
+          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+            {settingsMsg}
+          </div>
+        )}
+
+        <fieldset disabled={!isAdmin} className="space-y-6 disabled:opacity-80">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Escalante (Assinatura)
+              </label>
+              <input
+                type="text"
+                value={draftSettings.escalante}
+                onChange={(e) =>
+                  setDraftSettings({ ...draftSettings, escalante: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Ch TIOP
+              </label>
+              <input
+                type="text"
+                value={draftSettings.chTiop}
+                onChange={(e) =>
+                  setDraftSettings({ ...draftSettings, chTiop: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Ch STI
+              </label>
+              <input
+                type="text"
+                value={draftSettings.chSti}
+                onChange={(e) =>
+                  setDraftSettings({ ...draftSettings, chSti: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Ch DT
+              </label>
+              <input
+                type="text"
+                value={draftSettings.chDt}
+                onChange={(e) =>
+                  setDraftSettings({ ...draftSettings, chDt: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block font-medium text-slate-700 mb-1">
+                Comandante do CINDACTA I
+              </label>
+              <input
+                type="text"
+                value={draftSettings.cmte}
+                onChange={(e) =>
+                  setDraftSettings({ ...draftSettings, cmte: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs pt-2 border-t border-slate-100">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                ID Google Calendar (Convite)
+              </label>
+              <input
+                type="text"
+                value={draftSettings.agendaConviteId}
+                onChange={(e) =>
+                  setDraftSettings({
+                    ...draftSettings,
+                    agendaConviteId: e.target.value,
+                  })
+                }
+                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                ID Google Calendar (Escala)
+              </label>
+              <input
+                type="text"
+                value={draftSettings.agendaEscalaId}
+                onChange={(e) =>
+                  setDraftSettings({
+                    ...draftSettings,
+                    agendaEscalaId: e.target.value,
+                  })
+                }
+                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+          </div>
+
+          {/* CRTEC Mapping Editor */}
+          <div className="pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Mapeamento de legendas TIOP → CRTEC
+              </span>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      crtecMap: [
+                        ...draftSettings.crtecMap,
+                        { tiop: '', crtec: '' },
+                      ],
+                    })
+                  }
+                  className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
+                >
+                  + Adicionar regra
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {draftSettings.crtecMap.map((entry, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 bg-slate-50"
+                >
+                  <input
+                    type="text"
+                    value={entry.tiop}
+                    onChange={(e) => {
+                      const next = [...draftSettings.crtecMap];
+                      next[idx] = {
+                        ...next[idx],
+                        tiop: e.target.value.toUpperCase(),
+                      };
+                      setDraftSettings({ ...draftSettings, crtecMap: next });
+                    }}
+                    placeholder="TIOP"
+                    className="w-16 px-2 py-1 text-xs font-mono text-center rounded border border-slate-200 bg-white"
+                  />
+                  <span className="text-slate-400">→</span>
+                  <input
+                    type="text"
+                    value={entry.crtec}
+                    onChange={(e) => {
+                      const next = [...draftSettings.crtecMap];
+                      next[idx] = {
+                        ...next[idx],
+                        crtec: e.target.value.toUpperCase(),
+                      };
+                      setDraftSettings({ ...draftSettings, crtecMap: next });
+                    }}
+                    placeholder="CRTEC"
+                    className="w-16 px-2 py-1 text-xs font-mono text-center rounded border border-slate-200 bg-white"
+                  />
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftSettings({
+                          ...draftSettings,
+                          crtecMap: draftSettings.crtecMap.filter(
+                            (_, i) => i !== idx
+                          ),
+                        })
+                      }
+                      className="ml-auto text-slate-400 hover:text-red-600 cursor-pointer"
+                      aria-label="Remover mapeamento"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </fieldset>
+      </form>
+
+      {/* Edit/Add Member Modal */}
+      {canManageUsers && editingMember && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveMemberSubmit}
+            className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-6 space-y-4 text-xs"
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              {isExistingMember
+                ? `Editar usuário (${
+                    editingMember.legenda || editingMember.nomeGuerra
+                  })`
+                : 'Novo usuário no efetivo'}
+            </h3>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Legenda
+                </label>
+                <input
+                  type="text"
+                  maxLength={1}
+                  pattern="[A-Za-z]?"
+                  value={editingMember.legenda}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      legenda: e.target.value
+                        .replace(/[^a-zA-Z]/g, '')
+                        .toUpperCase()
+                        .slice(0, 1),
+                    })
+                  }
+                  placeholder="1 letra"
+                  className="w-full px-3 py-2 font-mono text-center rounded-lg border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Graduação
+                </label>
+                <input
+                  type="text"
+                  value={editingMember.grad}
+                  onChange={(e) =>
+                    setEditingMember({ ...editingMember, grad: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Especialidade
+                </label>
+                <input
+                  type="text"
+                  value={editingMember.esp}
+                  onChange={(e) =>
+                    setEditingMember({ ...editingMember, esp: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">
+                  Nome de Guerra *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editingMember.nomeGuerra}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      nomeGuerra: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Antiguidade
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={999}
+                  value={editingMember.ant}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      ant: Math.max(0, Math.round(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  SARAM
+                </label>
+                <input
+                  type="text"
+                  value={editingMember.saram}
+                  onChange={(e) =>
+                    setEditingMember({ ...editingMember, saram: e.target.value })
+                  }
+                  className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Telefone / Contato
+                </label>
+                <input
+                  type="text"
+                  value={editingMember.contato}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      contato: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                E-mail (Gmail para login e convite)
+              </label>
+              <input
+                type="email"
+                value={editingMember.email}
+                onChange={(e) =>
+                  setEditingMember({ ...editingMember, email: e.target.value })
+                }
+                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2.5 pt-1">
+              <label
+                className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                title="Acesso total ao sistema, incluindo cadastro e edição de usuários"
+              >
+                <input
+                  type="checkbox"
+                  checked={isBootstrapMember ? true : Boolean(editingMember.admin)}
+                  disabled={isBootstrapMember}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setEditingMember({
+                      ...editingMember,
+                      admin: checked,
+                      role: checked ? 'admin' : editingMember.role,
+                    });
+                  }}
+                  className="rounded border-slate-300 text-teal-700"
+                />
+                <span>Admin</span>
+              </label>
+
+              <label
+                className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                title="Pode montar, editar e publicar escalas (já incluído para Admin)"
+              >
+                <input
+                  type="checkbox"
+                  checked={
+                    isBootstrapMember || editingMember.admin
+                      ? true
+                      : editingMember.role === 'admin'
+                  }
+                  disabled={isBootstrapMember || Boolean(editingMember.admin)}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      role: e.target.checked ? 'admin' : 'supervisor',
+                    })
+                  }
+                  className="rounded border-slate-300 text-teal-700"
+                />
+                <span>Escalante</span>
+              </label>
+
+              <label
+                className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                title="Indica se o militar concorre à escala de Supervisor"
+              >
+                <input
+                  type="checkbox"
+                  checked={editingMember.sup !== false}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      sup: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300 text-teal-700"
+                />
+                <span>Supervisor</span>
+              </label>
+
+              <label
+                className={`inline-flex items-center gap-2 whitespace-nowrap ${
+                  editingMember.sup === false
+                    ? 'opacity-50 cursor-not-allowed'
+                    : 'cursor-pointer'
+                }`}
+                title="Marque se é fixo da escala; desmarque se é do expediente"
+              >
+                <input
+                  type="checkbox"
+                  disabled={editingMember.sup === false}
+                  checked={editingMember.fixo !== false}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      fixo: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300 text-teal-700"
+                />
+                <span>Fixo na escala</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editingMember.active}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      active: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300 text-teal-700"
+                />
+                <span>Ativo</span>
+              </label>
+            </div>
+
+            {memberError && (
+              <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs break-words">
+                {memberError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+              <div>
+                {isExistingMember && !isBootstrapMember && (
+                  confirmDelete ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isDeletingMember}
+                        onClick={() => void handleDeleteFromModal()}
+                        className="px-3 py-2 font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                      >
+                        {isDeletingMember ? 'Removendo...' : 'Confirmar remoção'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        className="px-2.5 py-2 text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remover</span>
+                    </button>
+                  )
+                )}
+              </div>
+
+              <div className="flex items-center gap-2.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMember(null);
+                    setConfirmDelete(false);
+                  }}
+                  className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingMember}
+                  className="px-4 py-2 font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingMember ? 'Salvando...' : 'Salvar usuário'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

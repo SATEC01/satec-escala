@@ -1,0 +1,1404 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  CalendarDays,
+  SlidersHorizontal,
+  CalendarOff,
+  Share2,
+  Printer,
+  Settings,
+  Plus,
+  LogOut,
+  Menu,
+  X,
+  Loader2,
+  ShieldAlert,
+  DatabaseZap,
+  Clock,
+  ScrollText,
+} from 'lucide-react';
+import type {
+  AuditLogCategory,
+  AuditLogEntry,
+  GlobalSettings,
+  MonthlySchedule,
+  RosterFull,
+  RosterMember,
+  Service24hConfig,
+  UnavailabilityReason,
+  UnavailabilityRecord,
+  UnavailabilitySituation,
+  UserRoleInfo,
+} from '../types/escala';
+import { isBootstrapAdminEmail } from '../lib/auth';
+import {
+  createUnavailability,
+  DEFAULT_GLOBAL_SETTINGS,
+  DEFAULT_SERVICE_24H,
+  deleteRosterMemberFull,
+  deleteUnavailability,
+  fetchAdminsCollection,
+  fetchAllMonths,
+  fetchAuditLogs,
+  fetchGlobalSettings,
+  fetchRosterPrivateAll,
+  fetchRosterPublic,
+  fetchService24hConfig,
+  fetchTeamMembersRoles,
+  fetchUnavailabilities,
+  pruneExpiredAuditLogs,
+  recordAuditLog,
+  resolveUserRole,
+  saveGlobalSettings,
+  saveMonthlySchedule,
+  saveRosterMemberFull,
+  saveRosterOrder,
+  saveService24hConfig,
+  seedInitialTIOPWorkspace,
+  updateUnavailability,
+  updateUnavailabilityStatus,
+  type AdminCollectionRecord,
+  type TeamMemberRecord,
+} from '../lib/firestoreService';
+import {
+  buildEmptyMonthDays,
+  formatMonthKey,
+  getAdjacentMonthKey,
+  getDaysInMonth,
+  MONTH_NAMES_PT,
+} from '../lib/scheduleEngine';
+import { ScheduleEditorView } from './escala/ScheduleEditorView';
+import { QuantitativeView } from './escala/QuantitativeView';
+import { UnavailabilitiesView } from './escala/UnavailabilitiesView';
+import { CrtecAndAgendaView } from './escala/CrtecAndAgendaView';
+import { PrintView } from './escala/PrintView';
+import { SettingsAndRosterView } from './escala/SettingsAndRosterView';
+import { Service24hView } from './escala/Service24hView';
+import { LogsView } from './escala/LogsView';
+
+type SectionTab =
+  | 'escala'
+  | 'quantitativo'
+  | 'indisponibilidades'
+  | 'servico24h'
+  | 'crtec_agenda'
+  | 'imprimir'
+  | 'dados'
+  | 'logs';
+
+interface EscalaWorkspaceProps {
+  user: User;
+  workspaceToken: string | null;
+  onRequestWorkspaceToken: () => Promise<string>;
+  onLogout: () => void;
+}
+
+export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
+  user,
+  workspaceToken,
+  onRequestWorkspaceToken,
+  onLogout,
+}) => {
+  const [roleInfo, setRoleInfo] = useState<UserRoleInfo | null>(null);
+  const [isLoadingBoot, setIsLoadingBoot] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [isSeeding, setIsSeeding] = useState(false);
+  const [seedError, setSeedError] = useState<string | null>(null);
+
+  const [settings, setSettings] = useState<GlobalSettings>(
+    DEFAULT_GLOBAL_SETTINGS
+  );
+  const [hasSettingsDoc, setHasSettingsDoc] = useState(false);
+  const [rosterPublic, setRosterPublic] = useState<RosterMember[]>([]);
+  const [rosterFull, setRosterFull] = useState<RosterFull[]>([]);
+  const [unlinkedDbAccounts, setUnlinkedDbAccounts] = useState<
+    Array<{
+      source: 'team_members' | 'admins';
+      email: string;
+      legenda: string;
+      role: 'admin' | 'supervisor';
+      admin: boolean;
+      active: boolean;
+    }>
+  >([]);
+  const [months, setMonths] = useState<MonthlySchedule[]>([]);
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>('');
+  const [unavailabilities, setUnavailabilities] = useState<
+    UnavailabilityRecord[]
+  >([]);
+  const [service24hConfig, setService24hConfig] =
+    useState<Service24hConfig>(DEFAULT_SERVICE_24H);
+
+  const [activeTab, setActiveTab] = useState<SectionTab>('escala');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [prunedLogsCount, setPrunedLogsCount] = useState(0);
+
+  const [newMonthModal, setNewMonthModal] = useState(false);
+  const [newYear, setNewYear] = useState(2027);
+  const [newMonth, setNewMonth] = useState(2);
+
+  const loadWorkspaceData = useCallback(async () => {
+    setIsLoadingBoot(true);
+    setBootError(null);
+    try {
+      const resolved = await resolveUserRole(user.uid, user.email);
+      setRoleInfo(resolved);
+
+      if (!resolved.isAuthorized) {
+        setIsLoadingBoot(false);
+        return;
+      }
+
+      const [
+        loadedSettings,
+        loadedRoster,
+        loadedMonths,
+        loadedUnavailabilities,
+        loadedService24h,
+      ] = await Promise.all([
+        fetchGlobalSettings(),
+        fetchRosterPublic(),
+        fetchAllMonths(),
+        fetchUnavailabilities(resolved.isAdmin, user.uid),
+        fetchService24hConfig(),
+      ]);
+      setService24hConfig(loadedService24h);
+
+      if (loadedSettings) {
+        setSettings(loadedSettings);
+        setHasSettingsDoc(true);
+      } else {
+        setHasSettingsDoc(false);
+      }
+
+      setRosterPublic(loadedRoster);
+
+      const [privMap, teamRolesMap, adminsDocs] = await Promise.all([
+        fetchRosterPrivateAll(),
+        fetchTeamMembersRoles(),
+        resolved.isSuperAdmin
+          ? fetchAdminsCollection().catch(() => [] as AdminCollectionRecord[])
+          : Promise.resolve([] as AdminCollectionRecord[]),
+      ]);
+      const builtRosterFull: RosterFull[] = loadedRoster.map((m) => {
+        const email = privMap[m.id]?.email || '';
+        const emailLower = email.trim().toLowerCase();
+        const teamInfo = teamRolesMap[emailLower];
+        const resolvedMemberAdmin =
+          isBootstrapAdminEmail(emailLower) ||
+          Boolean(teamInfo?.admin) ||
+          Boolean(m.admin);
+        const resolvedMemberRole: 'admin' | 'supervisor' =
+          resolvedMemberAdmin ||
+          teamInfo?.role === 'admin' ||
+          m.role === 'admin'
+            ? 'admin'
+            : 'supervisor';
+        return {
+          ...m,
+          saram: privMap[m.id]?.saram || '',
+          contato: privMap[m.id]?.contato || '',
+          email,
+          role: resolvedMemberRole,
+          sup: m.sup !== undefined ? Boolean(m.sup) : true,
+          fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
+          admin: resolvedMemberAdmin,
+        };
+      });
+      setRosterFull(builtRosterFull);
+
+      const computeUnlinked = (
+        rosterList: RosterFull[],
+        teamMap: Record<string, TeamMemberRecord>,
+        adminsList: AdminCollectionRecord[]
+      ) => {
+        const linkedEmails = new Set(
+          rosterList
+            .map((r) => r.email.trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const list: Array<{
+          source: 'team_members' | 'admins';
+          email: string;
+          legenda: string;
+          role: 'admin' | 'supervisor';
+          admin: boolean;
+          active: boolean;
+        }> = [];
+        for (const tm of Object.values(teamMap)) {
+          if (!linkedEmails.has(tm.emailLower)) {
+            linkedEmails.add(tm.emailLower);
+            list.push({
+              source: 'team_members',
+              email: tm.emailLower,
+              legenda: tm.legenda,
+              role: tm.role,
+              admin: tm.admin,
+              active: tm.active,
+            });
+          }
+        }
+        for (const adm of adminsList) {
+          const emailLower = adm.email.trim().toLowerCase();
+          if (emailLower && !linkedEmails.has(emailLower)) {
+            linkedEmails.add(emailLower);
+            list.push({
+              source: 'admins',
+              email: emailLower,
+              legenda: '',
+              role: 'admin',
+              admin: true,
+              active: true,
+            });
+          }
+        }
+        return list;
+      };
+      setUnlinkedDbAccounts(
+        computeUnlinked(builtRosterFull, teamRolesMap, adminsDocs)
+      );
+
+      const now = new Date();
+      const currentMonthKey = formatMonthKey(
+        now.getFullYear(),
+        now.getMonth() + 1
+      );
+      const normalizedMonths = loadedMonths.map((m) =>
+        m.monthKey < currentMonthKey && m.status !== 'archived'
+          ? { ...m, status: 'archived' as const }
+          : m
+      );
+
+      if (resolved.isAdmin) {
+        const toArchive = normalizedMonths.filter(
+          (m, idx) => m.status !== loadedMonths[idx].status
+        );
+        if (toArchive.length > 0) {
+          await Promise.all(toArchive.map((m) => saveMonthlySchedule(m)));
+          const archiveEmail = (user.email || '').trim().toLowerCase();
+          const archiveAuthor =
+            archiveEmail.split('@')[0] || user.displayName || 'Sistema';
+          await Promise.all(
+            toArchive.map((m) =>
+              recordAuditLog({
+                uid: user.uid,
+                userEmail: user.email || '',
+                userName: archiveAuthor,
+                category: 'escala',
+                message: `Arquivou automaticamente a escala de ${
+                  MONTH_NAMES_PT[m.month - 1]
+                }/${m.year}.`,
+              })
+            )
+          );
+        }
+      }
+
+      if (resolved.isSuperAdmin) {
+        void pruneExpiredAuditLogs();
+      }
+
+      setMonths(normalizedMonths);
+      setUnavailabilities(loadedUnavailabilities);
+
+      if (normalizedMonths.length > 0) {
+        setSelectedMonthKey((prev) =>
+          normalizedMonths.some((m) => m.monthKey === prev)
+            ? prev
+            : normalizedMonths[normalizedMonths.length - 1].monthKey
+        );
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Erro ao carregar dados do Firestore.';
+      setBootError(msg);
+    } finally {
+      setIsLoadingBoot(false);
+    }
+  }, [user.uid, user.email, user.displayName]);
+
+  useEffect(() => {
+    loadWorkspaceData();
+  }, [loadWorkspaceData]);
+
+  const loadAuditLogs = useCallback(async () => {
+    setLogsLoading(true);
+    setLogsError(null);
+    try {
+      const { logs, prunedCount } = await fetchAuditLogs();
+      setAuditLogs(logs);
+      setPrunedLogsCount(prunedCount);
+    } catch (err: unknown) {
+      setLogsError(
+        err instanceof Error ? err.message : 'Erro ao carregar logs.'
+      );
+    } finally {
+      setLogsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'logs' && roleInfo?.isSuperAdmin) {
+      void loadAuditLogs();
+    }
+  }, [activeTab, roleInfo?.isSuperAdmin, loadAuditLogs]);
+
+  const refreshRosterQuietly = useCallback(async () => {
+    const [resolved, loadedRoster, privMap, teamRolesMap] = await Promise.all([
+      resolveUserRole(user.uid, user.email),
+      fetchRosterPublic(),
+      fetchRosterPrivateAll(),
+      fetchTeamMembersRoles(),
+    ]);
+    const adminsDocs = resolved.isSuperAdmin
+      ? await fetchAdminsCollection().catch(() => [] as AdminCollectionRecord[])
+      : ([] as AdminCollectionRecord[]);
+    setRoleInfo(resolved);
+    setRosterPublic(loadedRoster);
+    const builtRosterFull: RosterFull[] = loadedRoster.map((m) => {
+      const email = privMap[m.id]?.email || '';
+      const emailLower = email.trim().toLowerCase();
+      const teamInfo = teamRolesMap[emailLower];
+      const resolvedMemberAdmin =
+        isBootstrapAdminEmail(emailLower) ||
+        Boolean(teamInfo?.admin) ||
+        Boolean(m.admin);
+      const resolvedMemberRole: 'admin' | 'supervisor' =
+        resolvedMemberAdmin ||
+        teamInfo?.role === 'admin' ||
+        m.role === 'admin'
+          ? 'admin'
+          : 'supervisor';
+      return {
+        ...m,
+        saram: privMap[m.id]?.saram || '',
+        contato: privMap[m.id]?.contato || '',
+        email,
+        role: resolvedMemberRole,
+        sup: m.sup !== undefined ? Boolean(m.sup) : true,
+        fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
+        admin: resolvedMemberAdmin,
+      };
+    });
+    setRosterFull(builtRosterFull);
+
+    const linkedEmails = new Set(
+      builtRosterFull.map((r) => r.email.trim().toLowerCase()).filter(Boolean)
+    );
+    const unlinked: Array<{
+      source: 'team_members' | 'admins';
+      email: string;
+      legenda: string;
+      role: 'admin' | 'supervisor';
+      admin: boolean;
+      active: boolean;
+    }> = [];
+    for (const tm of Object.values(teamRolesMap)) {
+      if (!linkedEmails.has(tm.emailLower)) {
+        linkedEmails.add(tm.emailLower);
+        unlinked.push({
+          source: 'team_members',
+          email: tm.emailLower,
+          legenda: tm.legenda,
+          role: tm.role,
+          admin: tm.admin,
+          active: tm.active,
+        });
+      }
+    }
+    for (const adm of adminsDocs) {
+      const emailLower = adm.email.trim().toLowerCase();
+      if (emailLower && !linkedEmails.has(emailLower)) {
+        linkedEmails.add(emailLower);
+        unlinked.push({
+          source: 'admins',
+          email: emailLower,
+          legenda: '',
+          role: 'admin',
+          admin: true,
+          active: true,
+        });
+      }
+    }
+    setUnlinkedDbAccounts(unlinked);
+  }, [user.uid, user.email]);
+
+  const currentSchedule = useMemo(
+    () => months.find((m) => m.monthKey === selectedMonthKey) || null,
+    [months, selectedMonthKey]
+  );
+
+  const prevMonthSchedule = useMemo(() => {
+    if (!currentSchedule) return null;
+    const prevKey = getAdjacentMonthKey(currentSchedule.monthKey, -1);
+    return months.find((m) => m.monthKey === prevKey) || null;
+  }, [months, currentSchedule]);
+
+  const pendingUnavailabilitiesCount = useMemo(
+    () => unavailabilities.filter((u) => u.status === 'pending').length,
+    [unavailabilities]
+  );
+
+  const currentUserLabel = useMemo(() => {
+    const emailLower = (user.email || '').trim().toLowerCase();
+    const matched = rosterFull.find(
+      (m) => m.email.trim().toLowerCase() === emailLower
+    );
+    if (matched) {
+      const formatted = `${matched.grad} ${matched.nomeGuerra}`.trim();
+      if (formatted) return formatted;
+    }
+    return emailLower.split('@')[0] || user.displayName || 'Usuário';
+  }, [rosterFull, user.email, user.displayName]);
+
+  const logChange = useCallback(
+    async (category: AuditLogCategory, message: string) => {
+      await recordAuditLog({
+        uid: user.uid,
+        userEmail: user.email || '',
+        userName: currentUserLabel,
+        category,
+        message,
+      });
+    },
+    [user.uid, user.email, currentUserLabel]
+  );
+
+  const formatBrDate = (iso: string) => {
+    const p = iso.split('-');
+    return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : iso;
+  };
+
+  const handleSeedInitial = async () => {
+    setIsSeeding(true);
+    setSeedError(null);
+    try {
+      await seedInitialTIOPWorkspace(user.email || '');
+      await logChange('sistema', 'Inicializou a base de dados do sistema Escala TIOP.');
+      await loadWorkspaceData();
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Falha ao inicializar banco de dados.';
+      setSeedError(msg);
+    } finally {
+      setIsSeeding(false);
+    }
+  };
+
+  const handleSaveSchedule = async (
+    updated: MonthlySchedule,
+    auditInfo?: { category: AuditLogCategory; message: string }
+  ) => {
+    await saveMonthlySchedule(updated);
+    setMonths((prev) => {
+      const exists = prev.some((m) => m.monthKey === updated.monthKey);
+      const next = exists
+        ? prev.map((m) => (m.monthKey === updated.monthKey ? updated : m))
+        : [...prev, updated];
+      return next.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+    });
+    setSelectedMonthKey(updated.monthKey);
+    await logChange(
+      auditInfo?.category || 'escala',
+      auditInfo?.message ||
+        `Atualizou a escala de ${MONTH_NAMES_PT[updated.month - 1]}/${updated.year}.`
+    );
+  };
+
+  const handleCreateMonth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const key = formatMonthKey(newYear, newMonth);
+    const existing = months.find((m) => m.monthKey === key);
+    if (existing) {
+      setSelectedMonthKey(existing.monthKey);
+      setNewMonthModal(false);
+      return;
+    }
+
+    const daysInMonth = getDaysInMonth(newYear, newMonth);
+    const activeMembers = rosterPublic.filter(
+      (m) => m.active && m.sup !== false && m.legenda.trim() !== ''
+    );
+    const baseQuota =
+      activeMembers.length > 0
+        ? Math.floor(daysInMonth / activeMembers.length)
+        : 3;
+    let remainder =
+      activeMembers.length > 0 ? daysInMonth % activeMembers.length : 0;
+
+    const created: MonthlySchedule = {
+      monthKey: key,
+      year: newYear,
+      month: newMonth,
+      daysInMonth,
+      status: 'draft',
+      days: buildEmptyMonthDays(daysInMonth),
+      quotas: activeMembers.map((m) => {
+        const extra = remainder > 0 ? 1 : 0;
+        if (remainder > 0) remainder--;
+        return {
+          legenda: m.legenda,
+          targetShifts: baseQuota + extra,
+          restrictionNote: '',
+          unavailableDays: [],
+        };
+      }),
+      hasOriginalSnapshot: false,
+      originalDays: [],
+      notes: '',
+      baseShifts: Math.max(1, Math.round(service24hConfig.maxSvc || 7)),
+      unavailPerShift: 5,
+      updatedBy: user.email || '',
+    };
+
+    await handleSaveSchedule(created, {
+      category: 'escala',
+      message: `Criou a escala mensal de ${MONTH_NAMES_PT[newMonth - 1]}/${newYear}.`,
+    });
+    setNewMonthModal(false);
+    setActiveTab('escala');
+  };
+
+  const handleCreateUnavailability = async (payload: {
+    legenda: string;
+    startDate: string;
+    endDate: string;
+    reason: UnavailabilityReason;
+    situation: UnavailabilitySituation;
+    details: string;
+    createdByUid: string;
+    createdByName: string;
+    status: 'approved' | 'pending';
+  }) => {
+    await createUnavailability(payload);
+    const periodText =
+      payload.startDate === payload.endDate
+        ? formatBrDate(payload.startDate)
+        : `${formatBrDate(payload.startDate)} a ${formatBrDate(payload.endDate)}`;
+    const situationText =
+      payload.situation === 'confirmado' ? 'Confirmado' : 'Previsto';
+    await logChange(
+      'indisponibilidade',
+      `Cadastrou indisponibilidade de ${payload.legenda} (${periodText}) — ${
+        payload.reason
+      } [${situationText}]${payload.details ? `: ${payload.details}` : ''} (${
+        payload.status === 'approved' ? 'aprovada' : 'pendente'
+      }).`
+    );
+    const refreshed = await fetchUnavailabilities(
+      Boolean(roleInfo?.isAdmin),
+      user.uid
+    );
+    setUnavailabilities(refreshed);
+  };
+
+  const handleUpdateUnavailabilityStatus = async (
+    item: UnavailabilityRecord,
+    status: 'approved' | 'rejected' | 'cancelled',
+    adminNote: string
+  ) => {
+    await updateUnavailabilityStatus(
+      item.id,
+      status,
+      adminNote,
+      currentUserLabel
+    );
+    const verb =
+      status === 'approved'
+        ? 'Aprovou'
+        : status === 'rejected'
+        ? 'Recusou'
+        : 'Cancelou';
+    const periodText =
+      item.startDate === item.endDate
+        ? formatBrDate(item.startDate)
+        : `${formatBrDate(item.startDate)} a ${formatBrDate(item.endDate)}`;
+    await logChange(
+      'indisponibilidade',
+      `${verb} indisponibilidade de ${item.legenda} (${periodText} — ${
+        item.reason
+      })${adminNote ? `. Obs: ${adminNote}` : '.'}`
+    );
+    const refreshed = await fetchUnavailabilities(
+      Boolean(roleInfo?.isAdmin),
+      user.uid
+    );
+    setUnavailabilities(refreshed);
+  };
+
+  const handleUpdateUnavailability = async (
+    id: string,
+    payload: {
+      legenda: string;
+      startDate: string;
+      endDate: string;
+      reason: UnavailabilityReason;
+      situation: UnavailabilitySituation;
+      details: string;
+    }
+  ) => {
+    const prevItem = unavailabilities.find((u) => u.id === id);
+    await updateUnavailability(id, {
+      ...payload,
+      updatedByName: currentUserLabel,
+    });
+    const periodText =
+      payload.startDate === payload.endDate
+        ? formatBrDate(payload.startDate)
+        : `${formatBrDate(payload.startDate)} a ${formatBrDate(payload.endDate)}`;
+    const situationText =
+      payload.situation === 'confirmado' ? 'Confirmado' : 'Previsto';
+    const prevInfo = prevItem
+      ? ` (antes: ${prevItem.legenda}, ${formatBrDate(prevItem.startDate)}${
+          prevItem.endDate !== prevItem.startDate
+            ? ` a ${formatBrDate(prevItem.endDate)}`
+            : ''
+        }, ${prevItem.reason}, ${
+          prevItem.situation === 'confirmado' ? 'Confirmado' : 'Previsto'
+        })`
+      : '';
+    await logChange(
+      'indisponibilidade',
+      `Editou indisponibilidade de ${payload.legenda} (${periodText}) — ${
+        payload.reason
+      } [${situationText}]${
+        payload.details ? `: ${payload.details}` : ''
+      }${prevInfo}.`
+    );
+    const refreshed = await fetchUnavailabilities(
+      Boolean(roleInfo?.isAdmin),
+      user.uid
+    );
+    setUnavailabilities(refreshed);
+  };
+
+  const handleDeleteUnavailability = async (id: string) => {
+    const target = unavailabilities.find((u) => u.id === id);
+    await deleteUnavailability(id);
+    if (target) {
+      const periodText =
+        target.startDate === target.endDate
+          ? formatBrDate(target.startDate)
+          : `${formatBrDate(target.startDate)} a ${formatBrDate(target.endDate)}`;
+      await logChange(
+        'indisponibilidade',
+        `Excluiu indisponibilidade de ${target.legenda} (${periodText} — ${target.reason}).`
+      );
+    } else {
+      await logChange('indisponibilidade', `Excluiu indisponibilidade (${id}).`);
+    }
+    const refreshed = await fetchUnavailabilities(
+      Boolean(roleInfo?.isAdmin),
+      user.uid
+    );
+    setUnavailabilities(refreshed);
+  };
+
+  if (isLoadingBoot) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm text-slate-600">
+          <Loader2 className="w-5 h-5 animate-spin text-teal-700" />
+          <span>Carregando escalas e permissões...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (bootError) {
+    let readableError = bootError;
+    try {
+      const parsed = JSON.parse(bootError);
+      if (parsed?.error) {
+        readableError = `${parsed.error} (${parsed.path || 'Firestore'})`;
+      }
+    } catch {
+      // keep raw message
+    }
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-xl border border-red-200 bg-white p-6 space-y-4">
+          <div className="flex items-center gap-2.5 text-red-700 font-semibold text-base">
+            <ShieldAlert className="w-5 h-5 shrink-0" />
+            <span>Erro ao acessar banco de dados</span>
+          </div>
+          <p className="text-sm text-slate-600 break-words">{readableError}</p>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={loadWorkspaceData}
+              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              Sair
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthorized Gmail screen
+  if (!roleInfo?.isAuthorized) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+          <div className="flex items-center gap-2.5 text-amber-700 font-semibold text-base">
+            <ShieldAlert className="w-5 h-5 shrink-0" />
+            <span>Acesso não cadastrado na equipe</span>
+          </div>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            A conta <strong className="font-mono">{user.email}</strong> ainda
+            não está vinculada ao efetivo de Supervisores TIOP. Solicite ao
+            escalante para cadastrar este endereço Gmail na aba{' '}
+            <strong>Dados e Efetivo</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Trocar conta Google</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // First-time empty database bootstrap for Admin
+  if (roleInfo.isAdmin && !hasSettingsDoc && rosterPublic.length === 0) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-lg w-full rounded-xl border border-slate-200 bg-white p-8 space-y-5">
+          <div className="w-11 h-11 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-700">
+            <DatabaseZap className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">
+              Inicializar Sistema da Escala TIOP
+            </h1>
+            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+              O banco de dados na nuvem está pronto. Deseja inicializar já com o
+              efetivo completo (9 supervisores), cadeia de comando, turno único
+              de 24h, IDs das agendas do Google Calendar e a competência de
+              Janeiro/2027 baseados na sua planilha{' '}
+              <strong>Escala_2027.01</strong>?
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleSeedInitial}
+              disabled={isSeeding}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-60"
+            >
+              {isSeeding ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Inicializando banco...</span>
+                </>
+              ) : (
+                <span>Inicializar com dados da TIOP</span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="px-4 py-2.5 text-sm font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              Sair
+            </button>
+          </div>
+          {seedError && (
+            <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 break-words">
+              {seedError}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const navItems: Array<{
+    id: SectionTab;
+    label: string;
+    icon: React.ReactNode;
+    adminOnly?: boolean;
+    superAdminOnly?: boolean;
+    badge?: number;
+  }> = [
+    {
+      id: 'quantitativo',
+      label: 'Quantitativo',
+      icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'escala',
+      label: 'Escala Mensal',
+      icon: <CalendarDays className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'indisponibilidades',
+      label: 'Indisponibilidades',
+      icon: <CalendarOff className="w-4 h-4 shrink-0" />,
+      badge:
+        pendingUnavailabilitiesCount > 0
+          ? pendingUnavailabilitiesCount
+          : undefined,
+    },
+    {
+      id: 'servico24h',
+      label: 'Serviço de 24h',
+      icon: <Clock className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'crtec_agenda',
+      label: 'Publicar',
+      icon: <Share2 className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'imprimir',
+      label: 'Impressão / PDF',
+      icon: <Printer className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'dados',
+      label: 'Dados e Efetivo',
+      icon: <Settings className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'logs',
+      label: 'Logs',
+      icon: <ScrollText className="w-4 h-4 shrink-0" />,
+      superAdminOnly: true,
+    },
+  ];
+
+  const visibleNav = navItems.filter(
+    (item) =>
+      (!item.adminOnly || roleInfo.isAdmin) &&
+      (!item.superAdminOnly || roleInfo.isSuperAdmin)
+  );
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-white border-r border-slate-200 w-64">
+      <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <span className="text-base font-bold tracking-tight text-slate-900 block">
+            Escala TIOP
+          </span>
+          <span className="text-[11px] text-slate-500">
+            {roleInfo.isSuperAdmin
+              ? 'Perfil: Administrador'
+              : roleInfo.isAdmin
+              ? 'Perfil: Escalante'
+              : roleInfo.legenda
+              ? `Supervisor (${roleInfo.legenda})`
+              : 'Supervisor'}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(false)}
+          className="lg:hidden p-1 text-slate-500 hover:text-slate-900"
+          aria-label="Fechar menu"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
+        <nav className="space-y-1">
+          {visibleNav.map((item) => {
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  isActive
+                    ? 'bg-teal-50 text-teal-800'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.badge !== undefined && (
+                  <span className="font-mono text-[11px] font-semibold text-amber-700 tabular-nums ml-2">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div>
+          <div className="px-3 mb-2 flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-500">
+              Competências ({months.length})
+            </span>
+            {roleInfo.isAdmin && (
+              <button
+                type="button"
+                onClick={() => setNewMonthModal(true)}
+                className="text-[11px] font-semibold text-teal-700 hover:underline cursor-pointer"
+              >
+                + Mês
+              </button>
+            )}
+          </div>
+          <div className="space-y-0.5 max-h-64 overflow-y-auto">
+            {months.map((m) => (
+              <button
+                key={m.monthKey}
+                type="button"
+                onClick={() => {
+                  setSelectedMonthKey(m.monthKey);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between px-3 py-1.5 text-xs rounded-md transition-colors cursor-pointer ${
+                  m.monthKey === selectedMonthKey
+                    ? 'bg-slate-100 text-slate-900 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <span>
+                  {MONTH_NAMES_PT[m.month - 1]} / {m.year}
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {m.status === 'published'
+                    ? 'Pub.'
+                    : m.status === 'archived'
+                    ? 'Arq.'
+                    : 'Rasc.'}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="p-4 border-t border-slate-200 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-slate-900 truncate">
+            {user.displayName || 'Usuário'}
+          </div>
+          <div className="text-[11px] text-slate-500 truncate">
+            {user.email}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          title="Sair"
+          className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer shrink-0"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      <aside className="no-print hidden lg:block shrink-0 sticky top-0 h-screen">
+        {sidebarContent}
+      </aside>
+
+      {mobileMenuOpen && (
+        <div className="no-print fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative z-10 h-full">{sidebarContent}</div>
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="no-print sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 -ml-1 text-slate-600 hover:text-slate-900 rounded-lg"
+              aria-label="Abrir menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <div className="text-sm text-slate-500 flex items-center gap-2 min-w-0">
+              <span className="font-medium text-slate-700 whitespace-nowrap">
+                {settings.calLocal}
+              </span>
+              <span>/</span>
+              <span className="font-semibold text-slate-900 truncate">
+                {currentSchedule
+                  ? `${MONTH_NAMES_PT[currentSchedule.month - 1]} ${
+                      currentSchedule.year
+                    }`
+                  : 'Nenhum mês selecionado'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {months.length > 0 && (
+              <select
+                value={selectedMonthKey}
+                onChange={(e) => setSelectedMonthKey(e.target.value)}
+                aria-label="Selecionar mês"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-800"
+              >
+                {months.map((m) => (
+                  <option key={m.monthKey} value={m.monthKey}>
+                    {MONTH_NAMES_PT[m.month - 1]} / {m.year}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {roleInfo.isAdmin && (
+              <button
+                type="button"
+                onClick={() => setNewMonthModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Novo mês</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {activeTab === 'dados' ? (
+            <SettingsAndRosterView
+              settings={settings}
+              roster={rosterFull}
+              unlinkedDbAccounts={unlinkedDbAccounts}
+              isAdmin={roleInfo.isAdmin}
+              canManageUsers={roleInfo.isSuperAdmin}
+              onSaveSettings={async (updated) => {
+                const prev = settings;
+                await saveGlobalSettings(updated);
+                setSettings(updated);
+                const changedFields: string[] = [];
+                if (prev.escalante !== updated.escalante) changedFields.push('Escalante');
+                if (prev.chTiop !== updated.chTiop) changedFields.push('Ch TIOP');
+                if (prev.chSti !== updated.chSti) changedFields.push('Ch STI');
+                if (prev.chDt !== updated.chDt) changedFields.push('Ch DT');
+                if (prev.cmte !== updated.cmte) changedFields.push('Cmte');
+                if (prev.agendaConviteId !== updated.agendaConviteId) changedFields.push('Agenda Convite');
+                if (prev.agendaEscalaId !== updated.agendaEscalaId) changedFields.push('Agenda Escala');
+                if (JSON.stringify(prev.crtecMap) !== JSON.stringify(updated.crtecMap)) {
+                  changedFields.push('Mapa CRTEC');
+                }
+                await logChange(
+                  'parametros',
+                  `Atualizou parâmetros da unidade/agenda${
+                    changedFields.length > 0
+                      ? ` (${changedFields.join(', ')})`
+                      : ''
+                  }.`
+                );
+              }}
+              onSaveMember={async (member) => {
+                const prevMember = rosterFull.find((r) => r.id === member.id);
+                const isNew = !prevMember;
+                await saveRosterMemberFull(member);
+                let shiftedCount = 0;
+                if (isNew) {
+                  const targetAnt = Number(member.ant);
+                  const toShift = rosterFull
+                    .filter((m) => m.ant >= targetAnt)
+                    .map((m) => ({
+                      id: m.id,
+                      ant: Math.min(999, m.ant + 1),
+                    }));
+                  if (toShift.length > 0) {
+                    shiftedCount = toShift.length;
+                    await saveRosterOrder(toShift);
+                  }
+                }
+                const displayName = `${member.grad} ${member.nomeGuerra}`.trim();
+                const legPart = member.legenda ? ` (${member.legenda})` : '';
+                if (isNew) {
+                  await logChange(
+                    'usuario',
+                    `Cadastrou usuário ${displayName}${legPart} (Ant: ${
+                      member.ant
+                    }${member.email ? `, ${member.email}` : ''}${
+                      member.admin ? ', Admin' : member.role === 'admin' ? ', Escalante' : ''
+                    }${
+                      shiftedCount > 0
+                        ? `, antiguidade de ${shiftedCount} usuário(s) incrementada`
+                        : ''
+                    }).`
+                  );
+                } else if (prevMember) {
+                  const changes: string[] = [];
+                  if (prevMember.nomeGuerra !== member.nomeGuerra) {
+                    changes.push(`Nome: ${prevMember.nomeGuerra} → ${member.nomeGuerra}`);
+                  }
+                  if (prevMember.legenda !== member.legenda) {
+                    changes.push(`Legenda: ${prevMember.legenda || '—'} → ${member.legenda || '—'}`);
+                  }
+                  if (prevMember.grad !== member.grad || prevMember.esp !== member.esp) {
+                    changes.push(`Posto/Esp: ${prevMember.grad} ${prevMember.esp} → ${member.grad} ${member.esp}`);
+                  }
+                  if (prevMember.ant !== member.ant) {
+                    changes.push(`Ant: ${prevMember.ant} → ${member.ant}`);
+                  }
+                  if (prevMember.email !== member.email) {
+                    changes.push(`E-mail: ${prevMember.email || '—'} → ${member.email || '—'}`);
+                  }
+                  if (Boolean(prevMember.admin) !== Boolean(member.admin)) {
+                    changes.push(`Admin: ${member.admin ? 'Sim' : 'Não'}`);
+                  }
+                  if (prevMember.role !== member.role) {
+                    changes.push(`Escalante: ${member.role === 'admin' ? 'Sim' : 'Não'}`);
+                  }
+                  if ((prevMember.sup !== false) !== (member.sup !== false)) {
+                    changes.push(`Supervisor: ${member.sup !== false ? 'Sim' : 'Não'}`);
+                  }
+                  if ((prevMember.fixo !== false) !== (member.fixo !== false)) {
+                    changes.push(`Fixo: ${member.fixo !== false ? 'Sim' : 'Não'}`);
+                  }
+                  if (prevMember.active !== member.active) {
+                    changes.push(`Ativo: ${member.active ? 'Sim' : 'Não'}`);
+                  }
+                  if (prevMember.saram !== member.saram) {
+                    changes.push('SARAM atualizado');
+                  }
+                  if (prevMember.contato !== member.contato) {
+                    changes.push('Contato atualizado');
+                  }
+                  await logChange(
+                    'usuario',
+                    `Editou usuário ${displayName}${legPart}${
+                      changes.length > 0 ? `: ${changes.join(', ')}` : ''
+                    }.`
+                  );
+                }
+                await refreshRosterQuietly();
+              }}
+              onDeleteMember={async (id, email) => {
+                const target = rosterFull.find((r) => r.id === id);
+                await deleteRosterMemberFull(id, email);
+                const label = target
+                  ? `${target.grad} ${target.nomeGuerra}`.trim() +
+                    (target.legenda ? ` (${target.legenda})` : '')
+                  : id;
+                await logChange(
+                  'usuario',
+                  `Removeu usuário ${label}${email ? ` (${email})` : ''}.`
+                );
+                await refreshRosterQuietly();
+              }}
+              onReorderRoster={async (ordered) => {
+                const withUpdatedAnt = ordered.map((m, idx) => ({
+                  ...m,
+                  ant: idx + 1,
+                }));
+                setRosterFull(withUpdatedAnt);
+                setRosterPublic(
+                  withUpdatedAnt.map(
+                    ({ saram: _s, contato: _c, email: _e, ...pub }) => pub
+                  )
+                );
+                await saveRosterOrder(
+                  withUpdatedAnt.map((m) => ({ id: m.id, ant: m.ant }))
+                );
+                await logChange(
+                  'usuario',
+                  `Reordenou a antiguidade do efetivo (${withUpdatedAnt
+                    .map((m) => m.legenda || m.nomeGuerra)
+                    .join(' > ')}).`
+                );
+              }}
+            />
+          ) : activeTab === 'logs' && roleInfo.isSuperAdmin ? (
+            <LogsView
+              logs={auditLogs}
+              isLoading={logsLoading}
+              error={logsError}
+              prunedCount={prunedLogsCount}
+              onRefresh={loadAuditLogs}
+            />
+          ) : activeTab === 'servico24h' ? (
+            <Service24hView
+              config={service24hConfig}
+              isAdmin={roleInfo.isAdmin}
+              onSave={async (updated) => {
+                await saveService24hConfig(updated);
+                setService24hConfig(updated);
+                await logChange(
+                  'servico24h',
+                  `Atualizou parâmetros do Serviço de 24h (Seg-Qui: ${updated.chSegQui}h, Sex: ${updated.chSex}h, Máx. serviços: ${updated.maxSvc}).`
+                );
+              }}
+            />
+          ) : activeTab === 'indisponibilidades' ? (
+            <UnavailabilitiesView
+              schedule={currentSchedule}
+              roster={rosterPublic}
+              unavailabilities={unavailabilities}
+              isAdmin={roleInfo.isAdmin}
+              userUid={user.uid}
+              userLegenda={roleInfo.legenda}
+              currentUserLabel={currentUserLabel}
+              onCreate={handleCreateUnavailability}
+              onUpdate={handleUpdateUnavailability}
+              onUpdateStatus={handleUpdateUnavailabilityStatus}
+              onDelete={handleDeleteUnavailability}
+            />
+          ) : !currentSchedule ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-3">
+              <p className="text-sm text-slate-600">
+                Nenhuma competência mensal criada ainda.
+              </p>
+              {roleInfo.isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setNewMonthModal(true)}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+                >
+                  Criar primeiro mês
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {activeTab === 'escala' && (
+                <ScheduleEditorView
+                  key={currentSchedule.monthKey}
+                  schedule={currentSchedule}
+                  prevMonthSchedule={prevMonthSchedule}
+                  roster={rosterPublic}
+                  settings={settings}
+                  unavailabilities={unavailabilities}
+                  isAdmin={roleInfo.isAdmin}
+                  userLegenda={roleInfo.legenda}
+                  onSaveSchedule={handleSaveSchedule}
+                />
+              )}
+
+              {activeTab === 'quantitativo' && (
+                <QuantitativeView
+                  key={currentSchedule.monthKey}
+                  schedule={currentSchedule}
+                  roster={rosterPublic}
+                  unavailabilities={unavailabilities}
+                  maxSvc={service24hConfig.maxSvc}
+                  isAdmin={roleInfo.isAdmin}
+                  onSaveSchedule={handleSaveSchedule}
+                />
+              )}
+
+              {activeTab === 'crtec_agenda' && (
+                <CrtecAndAgendaView
+                  schedule={currentSchedule}
+                  roster={rosterFull}
+                  settings={settings}
+                  unavailabilities={unavailabilities}
+                  isAdmin={roleInfo.isAdmin}
+                  workspaceToken={workspaceToken}
+                  onRequestWorkspaceToken={onRequestWorkspaceToken}
+                  onSaveSchedule={handleSaveSchedule}
+                />
+              )}
+
+              {activeTab === 'imprimir' && (
+                <PrintView
+                  schedule={currentSchedule}
+                  roster={rosterPublic}
+                  settings={settings}
+                  unavailabilities={unavailabilities}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Create New Month Modal */}
+      {newMonthModal && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateMonth}
+            className="bg-white rounded-xl border border-slate-200 max-w-sm w-full p-6 space-y-4 text-xs"
+          >
+            <h3 className="text-base font-bold text-slate-900">
+              Criar nova escala mensal
+            </h3>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Mês
+                </label>
+                <select
+                  value={newMonth}
+                  onChange={(e) => setNewMonth(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white"
+                >
+                  {MONTH_NAMES_PT.map((name, idx) => (
+                    <option key={name} value={idx + 1}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Ano
+                </label>
+                <input
+                  type="number"
+                  min={2020}
+                  max={2050}
+                  value={newYear}
+                  onChange={(e) => setNewYear(Number(e.target.value) || 2027)}
+                  className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setNewMonthModal(false)}
+                className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+              >
+                Criar mês
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
