@@ -4,19 +4,21 @@ interface GoogleSignInButtonProps {
   onClick: () => void;
   disabled?: boolean;
   label?: string;
+  className?: string;
 }
 
 export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   onClick,
   disabled = false,
   label = 'Entrar com Google',
+  className = '',
 }) => {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="gsi-material-button focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+      className={`gsi-material-button focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 ${className}`.trim()}
     >
       <div className="gsi-material-button-state" />
       <div className="gsi-material-button-content-wrapper">

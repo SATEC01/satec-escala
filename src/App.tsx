@@ -17,6 +17,7 @@ import {
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { EscalaWorkspace } from './components/EscalaWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 function AppContent() {
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
@@ -120,6 +121,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AppContent />
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

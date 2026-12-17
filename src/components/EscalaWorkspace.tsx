@@ -31,6 +31,7 @@ import type {
   UserRoleInfo,
 } from '../types/escala';
 import { isBootstrapAdminEmail } from '../lib/auth';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   createUnavailability,
   DEFAULT_GLOBAL_SETTINGS,
@@ -1061,6 +1062,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton variant="toolbar" />
             {months.length > 0 && (
               <select
                 value={selectedMonthKey}
