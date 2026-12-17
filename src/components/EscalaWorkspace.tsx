@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Home,
   CalendarDays,
   SlidersHorizontal,
   CalendarOff,
@@ -76,8 +77,11 @@ import { PrintView } from './escala/PrintView';
 import { SettingsAndRosterView } from './escala/SettingsAndRosterView';
 import { Service24hView } from './escala/Service24hView';
 import { LogsView } from './escala/LogsView';
+import { SupervisorHomeView } from './escala/SupervisorHomeView';
+import { AdminHomeView } from './escala/AdminHomeView';
 
 type SectionTab =
+  | 'inicio'
   | 'escala'
   | 'quantitativo'
   | 'indisponibilidades'
@@ -131,6 +135,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     useState<Service24hConfig>(DEFAULT_SERVICE_24H);
 
   const [activeTab, setActiveTab] = useState<SectionTab>('escala');
+  const hasSetInitialTabRef = useRef(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -211,6 +216,27 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         };
       });
       setRosterFull(builtRosterFull);
+
+      if (!hasSetInitialTabRef.current) {
+        hasSetInitialTabRef.current = true;
+        const userEmailLower = (user.email || '').trim().toLowerCase();
+        const matchedMember = builtRosterFull.find(
+          (m) => m.email.trim().toLowerCase() === userEmailLower
+        );
+        const effLeg = (
+          resolved.legenda ||
+          matchedMember?.legenda ||
+          ''
+        )
+          .trim()
+          .toUpperCase();
+        const pullsDuty = Boolean(
+          effLeg && (matchedMember ? matchedMember.sup !== false : true)
+        );
+        if (pullsDuty || resolved.isAdmin) {
+          setActiveTab('inicio');
+        }
+      }
 
       const computeUnlinked = (
         rosterList: RosterFull[],
@@ -831,14 +857,39 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     );
   }
 
+  const userEmailLower = (user.email || '').trim().toLowerCase();
+  const currentUserMember =
+    rosterFull.find((m) => m.email.trim().toLowerCase() === userEmailLower) ||
+    null;
+  const effectiveUserLegenda = (
+    roleInfo.legenda ||
+    currentUserMember?.legenda ||
+    ''
+  )
+    .trim()
+    .toUpperCase();
+  const isDutySupervisor = Boolean(
+    effectiveUserLegenda &&
+      (currentUserMember ? currentUserMember.sup !== false : true)
+  );
+
+  const hasHomeTab = isDutySupervisor || roleInfo.isAdmin;
+
   const navItems: Array<{
     id: SectionTab;
     label: string;
     icon: React.ReactNode;
     adminOnly?: boolean;
     superAdminOnly?: boolean;
+    homeOnly?: boolean;
     badge?: number;
   }> = [
+    {
+      id: 'inicio',
+      label: 'Home',
+      icon: <Home className="w-4 h-4 shrink-0" />,
+      homeOnly: true,
+    },
     {
       id: 'quantitativo',
       label: 'Quantitativo',
@@ -889,7 +940,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const visibleNav = navItems.filter(
     (item) =>
       (!item.adminOnly || roleInfo.isAdmin) &&
-      (!item.superAdminOnly || roleInfo.isSuperAdmin)
+      (!item.superAdminOnly || roleInfo.isSuperAdmin) &&
+      (!item.homeOnly || hasHomeTab)
   );
 
   const sidebarContent = (
@@ -1046,19 +1098,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="text-sm text-slate-500 flex items-center gap-2 min-w-0">
-              <span className="font-medium text-slate-700 whitespace-nowrap">
-                {settings.calLocal}
-              </span>
-              <span>/</span>
-              <span className="font-semibold text-slate-900 truncate">
-                {currentSchedule
-                  ? `${MONTH_NAMES_PT[currentSchedule.month - 1]} ${
-                      currentSchedule.year
-                    }`
-                  : 'Nenhum mês selecionado'}
-              </span>
-            </div>
+            <h1 className="text-sm sm:text-base font-semibold tracking-tight text-slate-900 truncate">
+              Escala da Supervisão Técnica - TIOP BSB
+            </h1>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -1092,7 +1134,47 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {activeTab === 'dados' ? (
+          {activeTab === 'inicio' && isDutySupervisor ? (
+            <SupervisorHomeView
+              member={currentUserMember}
+              userDisplayName={user.displayName || ''}
+              userLegenda={effectiveUserLegenda}
+              userUid={user.uid}
+              months={months}
+              unavailabilities={unavailabilities}
+              settings={settings}
+              pendingTeamUnavailCount={
+                roleInfo.isAdmin ? pendingUnavailabilitiesCount : 0
+              }
+              onOpenScheduleMonth={(monthKey) => {
+                setSelectedMonthKey(monthKey);
+                setActiveTab('escala');
+              }}
+              onOpenUnavailabilities={() => setActiveTab('indisponibilidades')}
+            />
+          ) : activeTab === 'inicio' && roleInfo.isAdmin ? (
+            <AdminHomeView
+              member={currentUserMember}
+              userDisplayName={user.displayName || ''}
+              isSuperAdmin={roleInfo.isSuperAdmin}
+              roster={rosterFull}
+              months={months}
+              unavailabilities={unavailabilities}
+              settings={settings}
+              onOpenScheduleMonth={(monthKey) => {
+                setSelectedMonthKey(monthKey);
+                setActiveTab('escala');
+              }}
+              onOpenPublishMonth={(monthKey) => {
+                setSelectedMonthKey(monthKey);
+                setActiveTab('crtec_agenda');
+              }}
+              onOpenUnavailabilities={() => setActiveTab('indisponibilidades')}
+              onOpenRoster={() => setActiveTab('dados')}
+              onOpenNewMonthModal={() => setNewMonthModal(true)}
+              onUpdateUnavailabilityStatus={handleUpdateUnavailabilityStatus}
+            />
+          ) : activeTab === 'dados' ? (
             <SettingsAndRosterView
               settings={settings}
               roster={rosterFull}
