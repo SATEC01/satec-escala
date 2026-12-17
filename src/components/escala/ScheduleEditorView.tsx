@@ -302,7 +302,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
           <span className="w-3 h-3 rounded bg-red-200 border border-red-500 inline-block" />
           <span>Conflito Indisponível</span>
         </span>
-        {prevMonthSchedule && (
+        {isAdmin && prevMonthSchedule && (
           <span className="inline-flex items-center gap-1.5 text-slate-500">
             <History className="w-3.5 h-3.5" />
             <span>
@@ -456,13 +456,21 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                       <td className="py-1 px-1">
                         <div
                           title={
-                            hasUnsavedChange
+                            !isAdmin && c1.length > 0
+                              ? c1.map((c) => c.detail).join(' | ')
+                              : hasUnsavedChange
                               ? `Último salvo: ${savedTurno1 || '—'}`
                               : `Salvo: ${savedTurno1 || '—'}`
                           }
                           className={`py-1 text-center font-mono text-xs rounded border select-none ${
                             hasUnsavedChange
                               ? 'bg-amber-100 border-amber-300 text-amber-900 font-bold'
+                              : !isAdmin &&
+                                c1.some((c) => c.severity === 'ind')
+                              ? 'bg-red-100 border-red-500 text-red-900 font-semibold'
+                              : !isAdmin &&
+                                c1.some((c) => c.severity === 'dobra')
+                              ? 'bg-fuchsia-100 border-fuchsia-400 text-fuchsia-950 font-semibold'
                               : isSavedHighlighted
                               ? 'bg-teal-100 border-teal-600 text-teal-950 font-bold'
                               : 'bg-slate-50 border-slate-200/80 text-slate-700 font-medium'
