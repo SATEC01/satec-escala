@@ -217,6 +217,10 @@ export function addDaysIso(iso: string, deltaDays: number): string {
   return `${yy}-${mm}-${dd}`;
 }
 
+export function isUnavailabilityActive(u: UnavailabilityRecord): boolean {
+  return u.status !== 'rejected' && u.status !== 'cancelled';
+}
+
 export function isBlockedForDutyOnDate(
   iso: string,
   legenda: string,
@@ -231,7 +235,7 @@ export function isBlockedForDutyOnDate(
 
   const direct = unavailabilities.find(
     (u) =>
-      u.status === 'approved' &&
+      isUnavailabilityActive(u) &&
       u.legenda.trim().toUpperCase() === leg &&
       u.startDate <= iso &&
       iso <= u.endDate
@@ -243,7 +247,7 @@ export function isBlockedForDutyOnDate(
   const nextIso = addDaysIso(iso, 1);
   const vacationNextDay = unavailabilities.find(
     (u) =>
-      u.status === 'approved' &&
+      isUnavailabilityActive(u) &&
       u.reason === 'Férias' &&
       u.legenda.trim().toUpperCase() === leg &&
       u.startDate === nextIso
@@ -267,7 +271,7 @@ export function getDayUnavailabilities(
   const tooltipParts: string[] = [];
 
   for (const item of unavailabilities) {
-    if (item.status !== 'approved') continue;
+    if (!isUnavailabilityActive(item)) continue;
     if (item.startDate <= iso && iso <= item.endDate) {
       const leg = item.legenda.trim().toUpperCase();
       if (!leg) continue;

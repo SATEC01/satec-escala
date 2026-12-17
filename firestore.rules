@@ -388,11 +388,11 @@ service cloud.firestore {
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && incoming().status in ['approved', 'pending']
         && (
-          (isAdmin() && incoming().status in ['approved', 'pending']) ||
+          isAdmin() ||
           (
-            incoming().status == 'pending'
-            && incoming().adminNote == ''
+            incoming().adminNote == ''
             && exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
             && incoming().legenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
           )
@@ -402,13 +402,23 @@ service cloud.firestore {
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (existing().get('situation', 'confirmado') != 'confirmado' || incoming().situation == 'confirmado')
         && (
           isAdmin() ||
           (
-            existing().createdByUid == request.auth.uid
-            && existing().status == 'pending'
-            && incoming().status == 'cancelled'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedByName'])
+            (
+              existing().createdByUid == request.auth.uid ||
+              (
+                exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
+                && existing().legenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
+              )
+            )
+            && incoming().legenda == existing().legenda
+            && incoming().status == existing().status
+            && incoming().adminNote == existing().adminNote
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'startDate', 'endDate', 'reason', 'situation', 'details', 'updatedAt', 'updatedByName'
+            ])
           )
         );
       allow delete: if isValidId(unavailabilityId) && isAdmin();

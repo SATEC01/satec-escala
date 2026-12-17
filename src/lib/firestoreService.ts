@@ -894,7 +894,7 @@ export async function createUnavailability(payload: {
   details: string;
   createdByUid: string;
   createdByName: string;
-  status: 'approved' | 'pending';
+  status?: 'approved' | 'pending';
 }): Promise<string> {
   const id = `ind_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `unavailabilities/${id}`;
@@ -906,7 +906,7 @@ export async function createUnavailability(payload: {
       reason: payload.reason,
       situation: payload.situation,
       details: payload.details.trim().slice(0, 500),
-      status: payload.status,
+      status: payload.status || 'approved',
       adminNote: '',
       createdByUid: payload.createdByUid,
       createdByName: payload.createdByName.trim().slice(0, 100),
@@ -916,6 +916,25 @@ export async function createUnavailability(payload: {
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function confirmUnavailabilitySituation(
+  id: string,
+  updatedByName?: string
+): Promise<void> {
+  const path = `unavailabilities/${id}`;
+  try {
+    const updates: Record<string, unknown> = {
+      situation: 'confirmado',
+      updatedAt: serverTimestamp(),
+    };
+    if (updatedByName !== undefined) {
+      updates.updatedByName = updatedByName.trim().slice(0, 100);
+    }
+    await updateDoc(doc(db, 'unavailabilities', id), updates);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

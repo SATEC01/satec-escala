@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, X, Send, Trash2, CalendarOff, Pencil } from 'lucide-react';
+import { Check, Send, Trash2, CalendarOff, Pencil, Loader2 } from 'lucide-react';
 import type {
   MonthlySchedule,
   RosterMember,
@@ -8,7 +8,10 @@ import type {
   UnavailabilitySituation,
 } from '../../types/escala';
 import { UNAVAILABILITY_REASONS } from '../../types/escala';
-import { MONTH_ABBR_PT } from '../../lib/scheduleEngine';
+import {
+  isUnavailabilityActive,
+  MONTH_ABBR_PT,
+} from '../../lib/scheduleEngine';
 
 interface UnavailabilitiesViewProps {
   schedule: MonthlySchedule | null;
@@ -27,7 +30,6 @@ interface UnavailabilitiesViewProps {
     details: string;
     createdByUid: string;
     createdByName: string;
-    status: 'approved' | 'pending';
   }) => Promise<void>;
   onUpdate: (
     id: string,
@@ -40,21 +42,9 @@ interface UnavailabilitiesViewProps {
       details: string;
     }
   ) => Promise<void>;
-  onUpdateStatus: (
-    item: UnavailabilityRecord,
-    status: 'approved' | 'rejected' | 'cancelled',
-    adminNote: string
-  ) => Promise<void>;
+  onConfirmSituation: (item: UnavailabilityRecord) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }
-
-const NON_APPROVED_STATUS_LABELS: Partial<
-  Record<UnavailabilityRecord['status'], string>
-> = {
-  pending: 'Pendente',
-  rejected: 'Recusada',
-  cancelled: 'Cancelada',
-};
 
 function formatDateBr(iso: string): string {
   const parts = iso.split('-');
@@ -108,12 +98,14 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
   currentUserLabel,
   onCreate,
   onUpdate,
-  onUpdateStatus,
+  onConfirmSituation,
   onDelete,
 }) => {
   const activeRoster = useMemo(
     () =>
-      roster.filter((m) => m.active && m.sup !== false && m.legenda.trim() !== ''),
+      roster.filter(
+        (m) => m.active && m.sup !== false && m.legenda.trim() !== ''
+      ),
     [roster]
   );
 
@@ -124,21 +116,26 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
     return new Date().toISOString().slice(0, 10);
   }, [schedule]);
 
+  const normalizedUserLegenda = userLegenda.trim().toUpperCase();
+
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingLockedConfirmed, setEditingLockedConfirmed] = useState(false);
   const [legenda, setLegenda] = useState(
-    !isAdmin && userLegenda ? userLegenda : ''
+    !isAdmin && normalizedUserLegenda ? normalizedUserLegenda : ''
   );
   const [startDate, setStartDate] = useState(defaultDate);
   const [endDate, setEndDate] = useState(defaultDate);
   const [reason, setReason] = useState<UnavailabilityReason | ''>('');
-  const [situation, setSituation] = useState<UnavailabilitySituation>('previsto');
+  const [situation, setSituation] =
+    useState<UnavailabilitySituation>('previsto');
   const [details, setDetails] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
   const [filterMonthOnly, setFilterMonthOnly] = useState(false);
-  const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
 
   const memberNameByLeg = useMemo(() => {
     const map = new Map<string, string>();
@@ -149,7 +146,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
   }, [roster]);
 
   const filteredList = useMemo(() => {
-    let list = unavailabilities;
+    let list = unavailabilities.filter(isUnavailabilityActive);
     if (filterMonthOnly && schedule) {
       const monthStart = `${schedule.year}-${String(schedule.month).padStart(
         2,
@@ -172,6 +169,12 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
     });
   }, [unavailabilities, filterMonthOnly, schedule]);
 
+  const canManageItem = (item: UnavailabilityRecord) =>
+    isAdmin ||
+    item.createdByUid === userUid ||
+    (Boolean(normalizedUserLegenda) &&
+      item.legenda.trim().toUpperCase() === normalizedUserLegenda);
+
   const handleStartDateChange = (val: string) => {
     setStartDate(val);
     if (val && endDate < val) {
@@ -183,16 +186,20 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
     setFormError(null);
     setFormSuccess(null);
     setEditingId(item.id);
+    const currentSit: UnavailabilitySituation =
+      item.situation === 'previsto' ? 'previsto' : 'confirmado';
+    setEditingLockedConfirmed(currentSit === 'confirmado');
     setLegenda(item.legenda);
     setStartDate(item.startDate);
     setEndDate(item.endDate);
     setReason(item.reason);
-    setSituation(item.situation || 'confirmado');
+    setSituation(currentSit);
     setDetails(item.details || '');
   };
 
   const resetFormFields = () => {
-    setLegenda(!isAdmin && userLegenda ? userLegenda : '');
+    setEditingLockedConfirmed(false);
+    setLegenda(!isAdmin && normalizedUserLegenda ? normalizedUserLegenda : '');
     setStartDate(defaultDate);
     setEndDate(defaultDate);
     setReason('');
@@ -206,17 +213,37 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
     resetFormFields();
   };
 
+  const handleConfirm = async (item: UnavailabilityRecord) => {
+    setConfirmingId(item.id);
+    setListError(null);
+    try {
+      await onConfirmSituation(item);
+      if (editingId === item.id) {
+        setSituation('confirmado');
+        setEditingLockedConfirmed(true);
+      }
+    } catch (err: unknown) {
+      setListError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível confirmar a indisponibilidade.'
+      );
+    } finally {
+      setConfirmingId(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setFormSuccess(null);
 
-    const targetLegenda = !isAdmin ? userLegenda : legenda;
+    const targetLegenda = !isAdmin ? normalizedUserLegenda : legenda;
 
     if (!targetLegenda) {
       setFormError(
         !isAdmin
-          ? 'Seu usuário não possui legenda vinculada para registrar indisponibilidade.'
+          ? 'Seu usuário não possui legenda vinculada para informar indisponibilidade.'
           : 'Selecione a legenda do militar.'
       );
       return;
@@ -226,9 +253,15 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
       return;
     }
     if (!startDate || !endDate || endDate < startDate) {
-      setFormError('Informe um período válido (data final igual ou posterior à inicial).');
+      setFormError(
+        'Informe um período válido (data final igual ou posterior à inicial).'
+      );
       return;
     }
+
+    const finalSituation: UnavailabilitySituation = editingLockedConfirmed
+      ? 'confirmado'
+      : situation;
 
     setIsSubmitting(true);
     try {
@@ -238,7 +271,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
           startDate,
           endDate,
           reason,
-          situation,
+          situation: finalSituation,
           details: details.trim(),
         });
         setEditingId(null);
@@ -250,17 +283,14 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
           startDate,
           endDate,
           reason,
-          situation,
+          situation: finalSituation,
           details: details.trim(),
           createdByUid: userUid,
           createdByName: currentUserLabel,
-          status: isAdmin ? 'approved' : 'pending',
         });
         resetFormFields();
         setFormSuccess(
-          isAdmin
-            ? 'Indisponibilidade registrada e aplicada automaticamente na escala.'
-            : 'Indisponibilidade enviada para aprovação do escalante.'
+          'Indisponibilidade informada e aplicada automaticamente na escala.'
         );
       }
       setTimeout(() => setFormSuccess(null), 3500);
@@ -283,7 +313,9 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
           <div className="flex items-center gap-2">
             <CalendarOff className="w-4 h-4 text-teal-700" />
             <h2 className="text-base font-semibold text-slate-900">
-              {editingId ? 'Editar indisponibilidade' : 'Cadastrar indisponibilidade'}
+              {editingId
+                ? 'Editar indisponibilidade'
+                : 'Informar indisponibilidade'}
             </h2>
           </div>
           {editingId && (
@@ -297,8 +329,9 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
           )}
         </div>
         <p className="text-xs text-slate-500 mt-1">
-          Os períodos ativos são exibidos automaticamente na coluna{' '}
-          <strong>Indisponível</strong> da escala mensal.
+          Defina se o período está <strong>Previsto</strong> ou{' '}
+          <strong>Confirmado</strong>. Uma vez confirmado, não pode retornar
+          para previsto.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -307,7 +340,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
               Legenda do militar *
             </label>
             <select
-              value={!isAdmin ? userLegenda : legenda}
+              value={!isAdmin ? normalizedUserLegenda : legenda}
               onChange={(e) => setLegenda(e.target.value)}
               disabled={!isAdmin}
               required
@@ -320,9 +353,10 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                 </option>
               ))}
             </select>
-            {!isAdmin && !userLegenda && (
+            {!isAdmin && !normalizedUserLegenda && (
               <p className="mt-1 text-[11px] text-amber-700">
-                Seu usuário não possui legenda vinculada para registrar indisponibilidade.
+                Seu usuário não possui legenda vinculada para informar
+                indisponibilidade.
               </p>
             )}
           </div>
@@ -383,16 +417,24 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                 Situação *
               </label>
               <select
-                value={situation}
+                value={editingLockedConfirmed ? 'confirmado' : situation}
                 onChange={(e) =>
                   setSituation(e.target.value as UnavailabilitySituation)
                 }
+                disabled={editingLockedConfirmed}
                 required
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white focus:border-teal-600 focus:outline-none"
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white focus:border-teal-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-600"
               >
-                <option value="previsto">Previsto</option>
+                {!editingLockedConfirmed && (
+                  <option value="previsto">Previsto</option>
+                )}
                 <option value="confirmado">Confirmado</option>
               </select>
+              {editingLockedConfirmed && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Já confirmada — não pode voltar para previsto.
+                </p>
+              )}
             </div>
           </div>
 
@@ -435,7 +477,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
               type="submit"
               disabled={
                 isSubmitting ||
-                !(isAdmin ? legenda : userLegenda) ||
+                !(isAdmin ? legenda : normalizedUserLegenda) ||
                 !reason
               }
               className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
@@ -446,9 +488,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                   ? 'Salvando...'
                   : editingId
                   ? 'Salvar alterações'
-                  : isAdmin
-                  ? 'Registrar indisponibilidade'
-                  : 'Enviar para aprovação'}
+                  : 'Informar indisponibilidade'}
               </span>
             </button>
           </div>
@@ -460,7 +500,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Indisponibilidades registradas
+              Indisponibilidades informadas
             </h2>
             <span className="text-xs text-slate-500 tabular-nums">
               {filteredList.length} registro(s)
@@ -484,17 +524,31 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
           )}
         </div>
 
+        {listError && (
+          <div className="mx-5 mt-4 p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700">
+            {listError}
+          </div>
+        )}
+
         {filteredList.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-500">
-            Nenhuma indisponibilidade registrada.
+            Nenhuma indisponibilidade informada.
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
             {filteredList.map((item) => {
-              const memberName = memberNameByLeg.get(item.legenda.toUpperCase());
-              const daysCount = countDaysInclusive(item.startDate, item.endDate);
+              const memberName = memberNameByLeg.get(
+                item.legenda.toUpperCase()
+              );
+              const daysCount = countDaysInclusive(
+                item.startDate,
+                item.endDate
+              );
               const isEditingThis = editingId === item.id;
-              const statusLabel = NON_APPROVED_STATUS_LABELS[item.status];
+              const isForecast = item.situation === 'previsto';
+              const manageable = canManageItem(item);
+              const isConfirming = confirmingId === item.id;
+
               const createdDate = parseTimestamp(item.createdAt);
               const updatedDate = parseTimestamp(item.updatedAt);
               const isEdited =
@@ -510,6 +564,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                   (item.createdByUid === userUid ? currentUserLabel : '')
                 : item.createdByName ||
                   (item.createdByUid === userUid ? currentUserLabel : '');
+
               return (
                 <div
                   key={item.id}
@@ -519,7 +574,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-medium text-slate-900 flex flex-wrap items-center gap-2">
-                      <span className="font-mono font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded">
+                      <span className="font-mono font-bold text-teal-800">
                         {item.legenda}
                       </span>
                       {memberName && (
@@ -540,33 +595,13 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
-                          item.situation === 'previsto'
-                            ? 'bg-orange-100 text-orange-800'
-                            : 'bg-emerald-100 text-emerald-800'
-                        }`}
-                      >
-                        {item.situation === 'previsto'
-                          ? 'Previsto'
-                          : 'Confirmado'}
-                      </span>
-
-                      {statusLabel && (
-                        <span
-                          className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
-                            item.status === 'rejected'
-                              ? 'bg-red-100 text-red-800'
-                              : item.status === 'cancelled'
-                              ? 'bg-slate-100 text-slate-600'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {statusLabel}
-                        </span>
-                      )}
-                    </div>
+                    <span
+                      className={`text-xs font-semibold ${
+                        isForecast ? 'text-amber-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {isForecast ? 'Previsto' : 'Confirmado'}
+                    </span>
                   </div>
 
                   <p className="text-xs text-slate-600 whitespace-pre-wrap">
@@ -576,100 +611,57 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                     {item.details ? `. ${item.details}` : ''}
                   </p>
 
-                  {item.adminNote && (
-                    <div className="text-xs text-slate-500 bg-slate-50 px-3 py-1.5 rounded border border-slate-200/80">
-                      Despacho do escalante: {item.adminNote}
-                    </div>
-                  )}
-
-                  {item.status === 'pending' && isAdmin && (
-                    <div className="pt-1.5 flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        value={adminNotes[item.id] ?? ''}
-                        onChange={(e) =>
-                          setAdminNotes((prev) => ({
-                            ...prev,
-                            [item.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Observação opcional..."
-                        className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs rounded border border-slate-200"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateStatus(
-                            item,
-                            'approved',
-                            adminNotes[item.id] || ''
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded cursor-pointer"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Aprovar</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateStatus(
-                            item,
-                            'rejected',
-                            adminNotes[item.id] || ''
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>Recusar</span>
-                      </button>
-                    </div>
-                  )}
-
                   <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
-                    <div className="flex items-center gap-4">
-                      {item.status === 'pending' &&
-                        !isAdmin &&
-                        item.createdByUid === userUid && (
-                          <button
-                            type="button"
-                            onClick={() => onUpdateStatus(item, 'cancelled', '')}
-                            className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Cancelar</span>
-                          </button>
-                        )}
+                    <div className="flex flex-wrap items-center gap-4">
+                      {manageable && isForecast && (
+                        <button
+                          type="button"
+                          disabled={isConfirming}
+                          onClick={() => handleConfirm(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isConfirming ? (
+                            <Loader2
+                              className="w-3 h-3 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          <span>Confirmar</span>
+                        </button>
+                      )}
+
+                      {manageable && (
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(item)}
+                          className="inline-flex items-center gap-1 text-xs text-teal-700 hover:underline cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Editar</span>
+                        </button>
+                      )}
 
                       {isAdmin && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(item)}
-                            className="inline-flex items-center gap-1 text-xs text-teal-700 hover:underline cursor-pointer"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>Editar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (editingId === item.id) handleCancelEdit();
-                              await onDelete(item.id);
-                            }}
-                            className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Excluir</span>
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (editingId === item.id) handleCancelEdit();
+                            await onDelete(item.id);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-700 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Excluir</span>
+                        </button>
                       )}
                     </div>
 
                     {timestampText && (
                       <span className="text-[11px] text-slate-400 tabular-nums ml-auto">
-                        {isEdited ? 'Editado em' : 'Inserido em'} {timestampText}
+                        {isEdited ? 'Editado em' : 'Informado em'}{' '}
+                        {timestampText}
                         {actionAuthor ? ` por ${actionAuthor}` : ''}
                       </span>
                     )}

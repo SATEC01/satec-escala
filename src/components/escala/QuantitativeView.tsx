@@ -12,6 +12,7 @@ import {
   formatIsoDate,
   getWeekdayNumber,
   isBlockedForDutyOnDate,
+  isUnavailabilityActive,
   isWeekendDay,
   MONTH_NAMES_PT,
 } from '../../lib/scheduleEngine';
@@ -91,14 +92,14 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
     const upperLeg = legenda.toUpperCase();
     for (let d = 1; d <= schedule.daysInMonth; d++) {
       const iso = formatIsoDate(schedule.year, schedule.month, d);
-      const hasApproved = unavailabilities.some(
+      const hasActive = unavailabilities.some(
         (u) =>
-          u.status === 'approved' &&
+          isUnavailabilityActive(u) &&
           u.legenda.toUpperCase() === upperLeg &&
           u.startDate <= iso &&
           iso <= u.endDate
       );
-      if (hasApproved) count++;
+      if (hasActive) count++;
     }
     return count;
   };
@@ -570,7 +571,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
                               );
                               const matching = unavailabilities.filter(
                                 (u) =>
-                                  u.status === 'approved' &&
+                                  isUnavailabilityActive(u) &&
                                   u.legenda.toUpperCase() ===
                                     q.legenda.toUpperCase() &&
                                   u.startDate <= iso &&

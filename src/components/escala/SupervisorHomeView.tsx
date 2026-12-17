@@ -5,6 +5,8 @@ import {
   ArrowRight,
   Plus,
   Clock,
+  Check,
+  Loader2,
 } from 'lucide-react';
 import type {
   GlobalSettings,
@@ -16,6 +18,7 @@ import {
   formatIsoDate,
   getBrazilHolidayName,
   getWeekdayShortPt,
+  isUnavailabilityActive,
   isWeekendDay,
 } from '../../lib/scheduleEngine';
 
@@ -27,9 +30,9 @@ interface SupervisorHomeViewProps {
   months: MonthlySchedule[];
   unavailabilities: UnavailabilityRecord[];
   settings: GlobalSettings;
-  pendingTeamUnavailCount?: number;
   onOpenScheduleMonth: (monthKey: string) => void;
   onOpenUnavailabilities: () => void;
+  onConfirmUnavailability: (item: UnavailabilityRecord) => Promise<void>;
 }
 
 const MONTH_SHORT_CAP_PT = [
@@ -93,7 +96,7 @@ interface DutyShiftItem {
   weekday: string;
   isWeekend: boolean;
   holidayName: string | null;
-  slotLabel: string | null; // null for normal 1º turno, '2º T' if turno2, '1º/2º' if both
+  slotLabel: string | null;
   monthStatus: MonthlySchedule['status'];
 }
 
@@ -104,16 +107,6 @@ interface MonthShiftGroup {
   shifts: DutyShiftItem[];
 }
 
-const STATUS_META: Record<
-  UnavailabilityRecord['status'],
-  { label: string; textClass: string }
-> = {
-  approved: { label: 'Aprovada', textClass: 'text-emerald-700' },
-  pending: { label: 'Pendente', textClass: 'text-amber-700' },
-  rejected: { label: 'Recusada', textClass: 'text-red-700' },
-  cancelled: { label: 'Cancelada', textClass: 'text-slate-500' },
-};
-
 export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   member,
   userDisplayName,
@@ -122,12 +115,14 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   months,
   unavailabilities,
   settings,
-  pendingTeamUnavailCount = 0,
   onOpenScheduleMonth,
   onOpenUnavailabilities,
+  onConfirmUnavailability,
 }) => {
   const [showPastShifts, setShowPastShifts] = useState(false);
   const [showPastUnavail, setShowPastUnavail] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const leg = userLegenda.trim().toUpperCase();
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
@@ -218,26 +213,17 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   const { activeUnavailabilities, pastUnavailabilities } = useMemo(() => {
     const mine = unavailabilities.filter(
       (u) =>
-        (leg && u.legenda.trim().toUpperCase() === leg) ||
-        u.createdByUid === userUid
+        isUnavailabilityActive(u) &&
+        ((leg && u.legenda.trim().toUpperCase() === leg) ||
+          u.createdByUid === userUid)
     );
 
     const active = mine
-      .filter(
-        (u) =>
-          u.endDate >= todayIso &&
-          u.status !== 'cancelled' &&
-          u.status !== 'rejected'
-      )
+      .filter((u) => u.endDate >= todayIso)
       .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
     const past = mine
-      .filter(
-        (u) =>
-          u.endDate < todayIso ||
-          u.status === 'cancelled' ||
-          u.status === 'rejected'
-      )
+      .filter((u) => u.endDate < todayIso)
       .sort((a, b) => b.startDate.localeCompare(a.startDate));
 
     return { activeUnavailabilities: active, pastUnavailabilities: past };
@@ -251,7 +237,26 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
     return `Em ${diff} dias`;
   }, [nextShift, todayIso]);
 
-  const renderMonthGroup = (group: MonthShiftGroup, highlightFirstIso?: string) => (
+  const handleConfirm = async (item: UnavailabilityRecord) => {
+    setConfirmingId(item.id);
+    setConfirmError(null);
+    try {
+      await onConfirmUnavailability(item);
+    } catch (err: unknown) {
+      setConfirmError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível confirmar a indisponibilidade.'
+      );
+    } finally {
+      setConfirmingId(null);
+    }
+  };
+
+  const renderMonthGroup = (
+    group: MonthShiftGroup,
+    highlightFirstIso?: string
+  ) => (
     <div key={group.monthKey} className="py-4 first:pt-0 last:pb-0">
       <div className="flex items-center justify-between gap-3 mb-3">
         <div className="flex items-baseline gap-2.5">
@@ -359,33 +364,14 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
             }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <CalendarDays className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
+            <CalendarDays
+              className="w-3.5 h-3.5 text-teal-700"
+              aria-hidden="true"
+            />
             <span>Ver escala completa</span>
           </button>
         )}
       </div>
-
-      {pendingTeamUnavailCount > 0 && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-amber-900 tabular-nums">
-            <strong className="font-semibold">
-              {pendingTeamUnavailCount}{' '}
-              {pendingTeamUnavailCount === 1
-                ? 'solicitação de indisponibilidade'
-                : 'solicitações de indisponibilidade'}
-            </strong>{' '}
-            da equipe aguardando aprovação.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenUnavailabilities}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-amber-900 hover:underline cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <span>Revisar pendências</span>
-            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
 
       {/* Next Shift Highlight */}
       {nextShift && (
@@ -406,11 +392,16 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
               )}
             </div>
             <p className="text-xs text-slate-500 flex items-center gap-1.5 tabular-nums">
-              <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+              <Clock
+                className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                aria-hidden="true"
+              />
               <span>
-                Início às {settings.turnoInicio} · {settings.turnoDuracaoHrs}h de
-                serviço
-                {nextShift.monthStatus === 'draft' ? ' · Escala em rascunho' : ''}
+                Início às {settings.turnoInicio} · {settings.turnoDuracaoHrs}h
+                de serviço
+                {nextShift.monthStatus === 'draft'
+                  ? ' · Escala em rascunho'
+                  : ''}
               </span>
             </p>
           </div>
@@ -503,22 +494,29 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Solicitar indisponibilidade</span>
+            <span>Informar indisponibilidade</span>
           </button>
         </div>
 
         <div className="p-5">
+          {confirmError && (
+            <div className="mb-4 p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700">
+              {confirmError}
+            </div>
+          )}
+
           {activeUnavailabilities.length === 0 ? (
             <div className="py-4 text-center space-y-2">
               <p className="text-sm text-slate-500">
-                Você não possui indisponibilidades ativas ou futuras registradas.
+                Você não possui indisponibilidades ativas ou futuras informadas.
               </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
               {activeUnavailabilities.map((item) => {
                 const days = countDaysInclusive(item.startDate, item.endDate);
-                const statusMeta = STATUS_META[item.status];
+                const isForecast = item.situation === 'previsto';
+                const isConfirming = confirmingId === item.id;
                 const periodLabel =
                   item.startDate === item.endDate
                     ? formatDateBr(item.startDate)
@@ -529,7 +527,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                 return (
                   <div
                     key={item.id}
-                    className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                    className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -545,12 +543,6 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                         <span className="font-medium text-slate-800">
                           {item.reason}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {item.situation === 'confirmado'
-                            ? 'Confirmado'
-                            : 'Previsto'}
-                        </span>
                         {item.details && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -560,20 +552,35 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                           </>
                         )}
                       </div>
-
-                      {item.adminNote && (
-                        <p className="mt-1 text-xs text-slate-500">
-                          Obs. escalante: {item.adminNote}
-                        </p>
-                      )}
                     </div>
 
                     <div className="shrink-0 flex items-center gap-3">
                       <span
-                        className={`text-xs font-semibold ${statusMeta.textClass}`}
+                        className={`text-xs font-semibold ${
+                          isForecast ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
                       >
-                        {statusMeta.label}
+                        {isForecast ? 'Previsto' : 'Confirmado'}
                       </span>
+
+                      {isForecast && (
+                        <button
+                          type="button"
+                          disabled={isConfirming}
+                          onClick={() => handleConfirm(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isConfirming ? (
+                            <Loader2
+                              className="w-3.5 h-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>Confirmar</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -600,7 +607,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                       item.startDate,
                       item.endDate
                     );
-                    const statusMeta = STATUS_META[item.status];
+                    const isForecast = item.situation === 'previsto';
                     const periodLabel =
                       item.startDate === item.endDate
                         ? formatDateBr(item.startDate)
@@ -628,9 +635,11 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                           )}
                         </div>
                         <span
-                          className={`text-xs font-semibold shrink-0 ${statusMeta.textClass}`}
+                          className={`text-xs font-semibold shrink-0 ${
+                            isForecast ? 'text-amber-700' : 'text-emerald-700'
+                          }`}
                         >
-                          {statusMeta.label}
+                          {isForecast ? 'Previsto' : 'Confirmado'}
                         </span>
                       </div>
                     );

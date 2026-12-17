@@ -34,6 +34,7 @@ import type {
 import { isBootstrapAdminEmail } from '../lib/auth';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
+  confirmUnavailabilitySituation,
   createUnavailability,
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_SERVICE_24H,
@@ -58,7 +59,6 @@ import {
   saveService24hConfig,
   seedInitialTIOPWorkspace,
   updateUnavailability,
-  updateUnavailabilityStatus,
   type AdminCollectionRecord,
   type TeamMemberRecord,
 } from '../lib/firestoreService';
@@ -465,11 +465,6 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     return months.find((m) => m.monthKey === prevKey) || null;
   }, [months, currentSchedule]);
 
-  const pendingUnavailabilitiesCount = useMemo(
-    () => unavailabilities.filter((u) => u.status === 'pending').length,
-    [unavailabilities]
-  );
-
   const currentUserLabel = useMemo(() => {
     const emailLower = (user.email || '').trim().toLowerCase();
     const matched = rosterFull.find(
@@ -599,9 +594,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     details: string;
     createdByUid: string;
     createdByName: string;
-    status: 'approved' | 'pending';
   }) => {
-    await createUnavailability(payload);
+    await createUnavailability({
+      ...payload,
+      status: 'approved',
+    });
     const periodText =
       payload.startDate === payload.endDate
         ? formatBrDate(payload.startDate)
@@ -610,11 +607,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       payload.situation === 'confirmado' ? 'Confirmado' : 'Previsto';
     await logChange(
       'indisponibilidade',
-      `Cadastrou indisponibilidade de ${payload.legenda} (${periodText}) — ${
+      `Informou indisponibilidade de ${payload.legenda} (${periodText}) — ${
         payload.reason
-      } [${situationText}]${payload.details ? `: ${payload.details}` : ''} (${
-        payload.status === 'approved' ? 'aprovada' : 'pendente'
-      }).`
+      } [${situationText}]${payload.details ? `: ${payload.details}` : ''}.`
     );
     const refreshed = await fetchUnavailabilities(
       Boolean(roleInfo?.isAdmin),
@@ -623,32 +618,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     setUnavailabilities(refreshed);
   };
 
-  const handleUpdateUnavailabilityStatus = async (
-    item: UnavailabilityRecord,
-    status: 'approved' | 'rejected' | 'cancelled',
-    adminNote: string
-  ) => {
-    await updateUnavailabilityStatus(
-      item.id,
-      status,
-      adminNote,
-      currentUserLabel
-    );
-    const verb =
-      status === 'approved'
-        ? 'Aprovou'
-        : status === 'rejected'
-        ? 'Recusou'
-        : 'Cancelou';
+  const handleConfirmUnavailability = async (item: UnavailabilityRecord) => {
+    if (item.situation === 'confirmado') return;
+    await confirmUnavailabilitySituation(item.id, currentUserLabel);
     const periodText =
       item.startDate === item.endDate
         ? formatBrDate(item.startDate)
         : `${formatBrDate(item.startDate)} a ${formatBrDate(item.endDate)}`;
     await logChange(
       'indisponibilidade',
-      `${verb} indisponibilidade de ${item.legenda} (${periodText} — ${
-        item.reason
-      })${adminNote ? `. Obs: ${adminNote}` : '.'}`
+      `Confirmou indisponibilidade de ${item.legenda} (${periodText} — ${item.reason}).`
     );
     const refreshed = await fetchUnavailabilities(
       Boolean(roleInfo?.isAdmin),
@@ -669,8 +648,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
   ) => {
     const prevItem = unavailabilities.find((u) => u.id === id);
+    const enforcedSituation: UnavailabilitySituation =
+      prevItem?.situation === 'confirmado' ? 'confirmado' : payload.situation;
     await updateUnavailability(id, {
       ...payload,
+      situation: enforcedSituation,
       updatedByName: currentUserLabel,
     });
     const periodText =
@@ -678,7 +660,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         ? formatBrDate(payload.startDate)
         : `${formatBrDate(payload.startDate)} a ${formatBrDate(payload.endDate)}`;
     const situationText =
-      payload.situation === 'confirmado' ? 'Confirmado' : 'Previsto';
+      enforcedSituation === 'confirmado' ? 'Confirmado' : 'Previsto';
     const prevInfo = prevItem
       ? ` (antes: ${prevItem.legenda}, ${formatBrDate(prevItem.startDate)}${
           prevItem.endDate !== prevItem.startDate
@@ -904,10 +886,6 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: 'indisponibilidades',
       label: 'Indisponibilidades',
       icon: <CalendarOff className="w-4 h-4 shrink-0" />,
-      badge:
-        pendingUnavailabilitiesCount > 0
-          ? pendingUnavailabilitiesCount
-          : undefined,
     },
     {
       id: 'servico24h',
@@ -1143,14 +1121,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               months={months}
               unavailabilities={unavailabilities}
               settings={settings}
-              pendingTeamUnavailCount={
-                roleInfo.isAdmin ? pendingUnavailabilitiesCount : 0
-              }
               onOpenScheduleMonth={(monthKey) => {
                 setSelectedMonthKey(monthKey);
                 setActiveTab('escala');
               }}
               onOpenUnavailabilities={() => setActiveTab('indisponibilidades')}
+              onConfirmUnavailability={handleConfirmUnavailability}
             />
           ) : activeTab === 'inicio' && roleInfo.isAdmin ? (
             <AdminHomeView
@@ -1172,7 +1148,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onOpenUnavailabilities={() => setActiveTab('indisponibilidades')}
               onOpenRoster={() => setActiveTab('dados')}
               onOpenNewMonthModal={() => setNewMonthModal(true)}
-              onUpdateUnavailabilityStatus={handleUpdateUnavailabilityStatus}
+              onConfirmUnavailability={handleConfirmUnavailability}
             />
           ) : activeTab === 'dados' ? (
             <SettingsAndRosterView
@@ -1348,11 +1324,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               unavailabilities={unavailabilities}
               isAdmin={roleInfo.isAdmin}
               userUid={user.uid}
-              userLegenda={roleInfo.legenda}
+              userLegenda={effectiveUserLegenda}
               currentUserLabel={currentUserLabel}
               onCreate={handleCreateUnavailability}
               onUpdate={handleUpdateUnavailability}
-              onUpdateStatus={handleUpdateUnavailabilityStatus}
+              onConfirmSituation={handleConfirmUnavailability}
               onDelete={handleDeleteUnavailability}
             />
           ) : !currentSchedule ? (

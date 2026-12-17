@@ -134,11 +134,12 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                       />
                       <div>
                         <div className="text-sm font-medium text-slate-900">
-                          Indisponibilidades e trocas
+                          Indisponibilidades (Previsto / Confirmado)
                         </div>
                         <div className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                          Supervisores enviam pedidos pelo sistema e o escalante
-                          aprova com um clique.
+                          Supervisores informam seus períodos diretamente como
+                          previstos ou confirmados, com reflexo imediato na
+                          escala.
                         </div>
                       </div>
                     </div>

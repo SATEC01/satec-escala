@@ -5,7 +5,6 @@ import {
   ArrowRight,
   Plus,
   Check,
-  X,
   Users,
   Loader2,
   Share2,
@@ -20,6 +19,7 @@ import {
   formatIsoDate,
   getBrazilHolidayName,
   getWeekdayShortPt,
+  isUnavailabilityActive,
   isWeekendDay,
   MONTH_NAMES_PT,
 } from '../../lib/scheduleEngine';
@@ -37,11 +37,7 @@ interface AdminHomeViewProps {
   onOpenUnavailabilities: () => void;
   onOpenRoster: () => void;
   onOpenNewMonthModal: () => void;
-  onUpdateUnavailabilityStatus: (
-    item: UnavailabilityRecord,
-    status: 'approved' | 'rejected' | 'cancelled',
-    adminNote: string
-  ) => Promise<void>;
+  onConfirmUnavailability: (item: UnavailabilityRecord) => Promise<void>;
 }
 
 const MONTH_SHORT_CAP_PT = [
@@ -110,11 +106,11 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
   onOpenUnavailabilities,
   onOpenRoster,
   onOpenNewMonthModal,
-  onUpdateUnavailabilityStatus,
+  onConfirmUnavailability,
 }) => {
-  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [showAllUpcomingUnavail, setShowAllUpcomingUnavail] = useState(false);
+  const [showAllConfirmedUnavail, setShowAllConfirmedUnavail] = useState(false);
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
 
@@ -146,7 +142,6 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
 
   const eventualCount = activeDutyRoster.length - fixedCount;
 
-  // Lookup map: YYYY-MM-DD -> shift row + monthKey
   const dayLookup = useMemo(() => {
     const map = new Map<
       string,
@@ -182,7 +177,6 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
     [dayLookup, todayIso]
   );
 
-  // Next 7 days strip (only if at least one of the next 7 days exists in loaded months)
   const nextSevenDays = useMemo(() => {
     const items = Array.from({ length: 7 }, (_, idx) => {
       const iso = addDaysIso(todayIso, idx);
@@ -212,46 +206,47 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
     return sorted.slice(-3);
   }, [months]);
 
-  const pendingUnavailabilities = useMemo(
+  const activeFutureUnavailabilities = useMemo(
     () =>
       unavailabilities
-        .filter((u) => u.status === 'pending')
-        .sort((a, b) => a.startDate.localeCompare(b.startDate)),
-    [unavailabilities]
-  );
-
-  const upcomingApprovedUnavailabilities = useMemo(
-    () =>
-      unavailabilities
-        .filter((u) => u.status === 'approved' && u.endDate >= todayIso)
+        .filter((u) => isUnavailabilityActive(u) && u.endDate >= todayIso)
         .sort((a, b) => a.startDate.localeCompare(b.startDate)),
     [unavailabilities, todayIso]
   );
 
-  const unavailableTodayCount = useMemo(
+  const forecastUnavailabilities = useMemo(
     () =>
-      upcomingApprovedUnavailabilities.filter(
-        (u) => u.startDate <= todayIso && u.endDate >= todayIso
-      ).length,
-    [upcomingApprovedUnavailabilities, todayIso]
+      activeFutureUnavailabilities.filter((u) => u.situation === 'previsto'),
+    [activeFutureUnavailabilities]
   );
 
-  const handleQuickDecision = async (
-    item: UnavailabilityRecord,
-    status: 'approved' | 'rejected'
-  ) => {
-    setProcessingId(item.id);
+  const confirmedUnavailabilities = useMemo(
+    () =>
+      activeFutureUnavailabilities.filter((u) => u.situation !== 'previsto'),
+    [activeFutureUnavailabilities]
+  );
+
+  const unavailableTodayCount = useMemo(
+    () =>
+      activeFutureUnavailabilities.filter(
+        (u) => u.startDate <= todayIso && u.endDate >= todayIso
+      ).length,
+    [activeFutureUnavailabilities, todayIso]
+  );
+
+  const handleQuickConfirm = async (item: UnavailabilityRecord) => {
+    setConfirmingId(item.id);
     setActionError(null);
     try {
-      await onUpdateUnavailabilityStatus(item, status, '');
+      await onConfirmUnavailability(item);
     } catch (err: unknown) {
       setActionError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível atualizar a solicitação.'
+          : 'Não foi possível confirmar a indisponibilidade.'
       );
     } finally {
-      setProcessingId(null);
+      setConfirmingId(null);
     }
   };
 
@@ -262,9 +257,9 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
     return `${found.grad} ${found.nomeGuerra}`.trim() + ` (${leg})`;
   };
 
-  const visibleUpcomingUnavail = showAllUpcomingUnavail
-    ? upcomingApprovedUnavailabilities
-    : upcomingApprovedUnavailabilities.slice(0, 6);
+  const visibleConfirmedUnavail = showAllConfirmedUnavail
+    ? confirmedUnavailabilities
+    : confirmedUnavailabilities.slice(0, 6);
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -329,20 +324,20 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
           onClick={onOpenUnavailabilities}
           className="p-4 text-left hover:bg-slate-50/70 transition-colors cursor-pointer border-b lg:border-b-0 lg:border-r border-slate-100"
         >
-          <p className="text-xs text-slate-500">Pendências</p>
+          <p className="text-xs text-slate-500">Previsões em aberto</p>
           <p
             className={`mt-1 text-base font-bold font-mono tabular-nums ${
-              pendingUnavailabilities.length > 0
+              forecastUnavailabilities.length > 0
                 ? 'text-amber-700'
                 : 'text-slate-900'
             }`}
           >
-            {pendingUnavailabilities.length}
+            {forecastUnavailabilities.length}
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500">
-            {pendingUnavailabilities.length === 0
-              ? 'Tudo revisado'
-              : 'Aguardando aprovação'}
+            {forecastUnavailabilities.length === 0
+              ? 'Todas confirmadas'
+              : 'Aguardando confirmação'}
           </p>
         </button>
 
@@ -356,7 +351,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
             {unavailableTodayCount}
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-            {upcomingApprovedUnavailabilities.length} ativas/futuras
+            {activeFutureUnavailabilities.length} ativas/futuras
           </p>
         </button>
 
@@ -457,7 +452,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         </section>
       )}
 
-      {/* Solicitações pendentes de aprovação */}
+      {/* Previsões de indisponibilidade a confirmar */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -466,7 +461,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
               aria-hidden="true"
             />
             <h2 className="text-sm font-semibold text-slate-900">
-              Indisponibilidades aguardando aprovação
+              Indisponibilidades previstas (a confirmar)
             </h2>
           </div>
 
@@ -487,13 +482,13 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
             </div>
           )}
 
-          {pendingUnavailabilities.length === 0 ? (
+          {forecastUnavailabilities.length === 0 ? (
             <p className="text-sm text-slate-500 py-2">
-              Nenhuma solicitação pendente de aprovação no momento.
+              Nenhuma indisponibilidade prevista em aberto no momento.
             </p>
           ) : (
             <div className="divide-y divide-slate-100">
-              {pendingUnavailabilities.map((item) => {
+              {forecastUnavailabilities.map((item) => {
                 const days = countDaysInclusive(item.startDate, item.endDate);
                 const periodLabel =
                   item.startDate === item.endDate
@@ -501,7 +496,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                     : `${formatDateBr(item.startDate)} a ${formatDateBr(
                         item.endDate
                       )}`;
-                const isBusy = processingId === item.id;
+                const isBusy = confirmingId === item.id;
 
                 return (
                   <div
@@ -525,12 +520,6 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                         <span className="font-medium text-slate-800">
                           {item.reason}
                         </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {item.situation === 'confirmado'
-                            ? 'Confirmado'
-                            : 'Previsto'}
-                        </span>
                         {item.details && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -542,11 +531,14 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="text-xs font-semibold text-amber-700">
+                        Previsto
+                      </span>
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => handleQuickDecision(item, 'approved')}
+                        onClick={() => handleQuickConfirm(item)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                       >
                         {isBusy ? (
@@ -557,16 +549,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                         ) : (
                           <Check className="w-3.5 h-3.5" aria-hidden="true" />
                         )}
-                        <span>Aprovar</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleQuickDecision(item, 'rejected')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-red-200 hover:text-red-700 hover:bg-red-50/60 rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                      >
-                        <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Recusar</span>
+                        <span>Confirmar</span>
                       </button>
                     </div>
                   </div>
@@ -691,7 +674,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         </div>
       </section>
 
-      {/* Próximas indisponibilidades aprovadas da equipe */}
+      {/* Indisponibilidades confirmadas da equipe */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -700,7 +683,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
               aria-hidden="true"
             />
             <h2 className="text-sm font-semibold text-slate-900">
-              Indisponibilidades da equipe (ativas e futuras)
+              Indisponibilidades confirmadas da equipe
             </h2>
           </div>
 
@@ -715,15 +698,15 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         </div>
 
         <div className="p-5">
-          {upcomingApprovedUnavailabilities.length === 0 ? (
+          {confirmedUnavailabilities.length === 0 ? (
             <p className="text-sm text-slate-500 py-2">
-              Nenhuma indisponibilidade aprovada ativa ou futura registrada para
-              o efetivo.
+              Nenhuma indisponibilidade confirmada ativa ou futura registrada
+              para o efetivo.
             </p>
           ) : (
             <>
               <div className="divide-y divide-slate-100">
-                {visibleUpcomingUnavail.map((item) => {
+                {visibleConfirmedUnavail.map((item) => {
                   const days = countDaysInclusive(item.startDate, item.endDate);
                   const isNow =
                     item.startDate <= todayIso && item.endDate >= todayIso;
@@ -755,12 +738,6 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                           <span className="font-medium text-slate-800">
                             {item.reason}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {item.situation === 'confirmado'
-                              ? 'Confirmado'
-                              : 'Previsto'}
-                          </span>
                           {item.details && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -774,26 +751,26 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
 
                       <span
                         className={`text-xs font-semibold shrink-0 ${
-                          isNow ? 'text-amber-700' : 'text-slate-500'
+                          isNow ? 'text-amber-700' : 'text-emerald-700'
                         }`}
                       >
-                        {isNow ? 'Em curso' : 'Programada'}
+                        {isNow ? 'Em curso · Confirmado' : 'Confirmado'}
                       </span>
                     </div>
                   );
                 })}
               </div>
 
-              {upcomingApprovedUnavailabilities.length > 6 && (
+              {confirmedUnavailabilities.length > 6 && (
                 <div className="mt-4 pt-3 border-t border-slate-100">
                   <button
                     type="button"
-                    onClick={() => setShowAllUpcomingUnavail((prev) => !prev)}
+                    onClick={() => setShowAllConfirmedUnavail((prev) => !prev)}
                     className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
                   >
-                    {showAllUpcomingUnavail
+                    {showAllConfirmedUnavail
                       ? 'Mostrar menos'
-                      : `Ver todas (${upcomingApprovedUnavailabilities.length})`}
+                      : `Ver todas (${confirmedUnavailabilities.length})`}
                   </button>
                 </div>
               )}
