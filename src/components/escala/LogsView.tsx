@@ -14,6 +14,7 @@ const CATEGORY_LABELS: Record<AuditLogCategory, string> = {
   escala: 'Escala',
   quantitativo: 'Quantitativo',
   indisponibilidade: 'Indisponibilidade',
+  permuta: 'Permuta',
   usuario: 'Usuário',
   parametros: 'Parâmetros',
   servico24h: 'Serviço 24h',

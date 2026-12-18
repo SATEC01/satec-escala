@@ -2,9 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   CalendarDays,
   CalendarOff,
+  ArrowLeftRight,
   ArrowRight,
+  Calendar,
   Plus,
   Check,
+  X,
   Users,
   Loader2,
   Share2,
@@ -12,6 +15,7 @@ import {
 import type {
   GlobalSettings,
   MonthlySchedule,
+  PermutaRecord,
   RosterFull,
   UnavailabilityRecord,
 } from '../../types/escala';
@@ -31,13 +35,18 @@ interface AdminHomeViewProps {
   roster: RosterFull[];
   months: MonthlySchedule[];
   unavailabilities: UnavailabilityRecord[];
+  permutas: PermutaRecord[];
   settings: GlobalSettings;
   onOpenScheduleMonth: (monthKey: string) => void;
   onOpenPublishMonth: (monthKey: string) => void;
   onOpenUnavailabilities: () => void;
+  onOpenPermutas: () => void;
   onOpenRoster: () => void;
   onOpenNewMonthModal: () => void;
   onConfirmUnavailability: (item: UnavailabilityRecord) => Promise<void>;
+  onAcceptPermuta: (item: PermutaRecord) => Promise<string | null>;
+  onRejectPermuta: (item: PermutaRecord) => Promise<void>;
+  onSyncPermutaCalendar: (item: PermutaRecord) => Promise<string | null>;
 }
 
 const MONTH_SHORT_CAP_PT = [
@@ -100,17 +109,78 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
   roster,
   months,
   unavailabilities,
+  permutas,
   settings,
   onOpenScheduleMonth,
   onOpenPublishMonth,
   onOpenUnavailabilities,
+  onOpenPermutas,
   onOpenRoster,
   onOpenNewMonthModal,
   onConfirmUnavailability,
+  onAcceptPermuta,
+  onRejectPermuta,
+  onSyncPermutaCalendar,
 }) => {
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showAllConfirmedUnavail, setShowAllConfirmedUnavail] = useState(false);
+  const [permutaBusyId, setPermutaBusyId] = useState<string | null>(null);
+  const [permutaNotice, setPermutaNotice] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
+
+  const actionablePermutas = useMemo(
+    () =>
+      permutas.filter(
+        (p) =>
+          p.status === 'pending' ||
+          (p.status === 'approved' &&
+            (p.calendarSyncStatus === 'pending' ||
+              p.calendarSyncStatus === 'failed'))
+      ),
+    [permutas]
+  );
+
+  const handleAdminPermutaAction = async (
+    item: PermutaRecord,
+    action: 'accept' | 'reject' | 'sync'
+  ) => {
+    setPermutaBusyId(item.id);
+    setPermutaNotice(null);
+    try {
+      if (action === 'accept') {
+        const msg = await onAcceptPermuta(item);
+        setPermutaNotice({
+          type: msg && msg.includes('pendente') ? 'warning' : 'success',
+          text: msg || 'Permuta aceita e escala atualizada.',
+        });
+      } else if (action === 'reject') {
+        await onRejectPermuta(item);
+        setPermutaNotice({
+          type: 'success',
+          text: 'Solicitação de permuta recusada.',
+        });
+      } else {
+        const msg = await onSyncPermutaCalendar(item);
+        setPermutaNotice({
+          type: msg && msg.includes('Erro') ? 'error' : 'success',
+          text: msg || 'Google Calendar atualizado.',
+        });
+      }
+    } catch (err: unknown) {
+      setPermutaNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao processar ação na permuta.',
+      });
+    } finally {
+      setPermutaBusyId(null);
+    }
+  };
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
 
@@ -454,6 +524,153 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         </section>
       )}
 
+      {/* Permutas pendentes */}
+      {(actionablePermutas.length > 0 || permutaNotice) && (
+        <section className="rounded-xl border border-amber-200 bg-white overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-amber-100 bg-amber-50/50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight
+                className="w-4 h-4 text-amber-700 shrink-0"
+                aria-hidden="true"
+              />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Permutas pendentes
+              </h2>
+              {actionablePermutas.length > 0 && (
+                <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums">
+                  {actionablePermutas.length}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenPermutas}
+              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Gerenciar todas</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="p-5 space-y-3">
+            {permutaNotice && (
+              <div
+                className={`p-3 rounded-lg border text-xs ${
+                  permutaNotice.type === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : permutaNotice.type === 'warning'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                {permutaNotice.text}
+              </div>
+            )}
+
+            {actionablePermutas.length > 0 && (
+              <div className="divide-y divide-slate-100">
+                {actionablePermutas.map((item) => {
+                  const isBusy = permutaBusyId === item.id;
+                  const isCalendarSync = item.status === 'approved';
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5 text-xs">
+                        <div className="font-medium text-slate-900">
+                          <span className="font-mono text-[11px] uppercase text-slate-400 mr-2">
+                            {item.type === 'casada' ? 'Casada' : 'Simples'}
+                          </span>
+                          {item.type === 'casada' ? (
+                            <>
+                              <strong>{formatSupervisorLabel(item.requesterLegenda)}</strong>{' '}
+                              <span className="font-mono text-slate-600 tabular-nums">
+                                ({formatDateBr(item.fromDate)})
+                              </span>{' '}
+                              ⇄{' '}
+                              <strong>{formatSupervisorLabel(item.targetLegenda)}</strong>{' '}
+                              <span className="font-mono text-slate-600 tabular-nums">
+                                ({formatDateBr(item.toDate)})
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <strong>{formatSupervisorLabel(item.requesterLegenda)}</strong>{' '}
+                              <span className="font-mono text-slate-600 tabular-nums">
+                                ({formatDateBr(item.fromDate)})
+                              </span>{' '}
+                              →{' '}
+                              <strong>{formatSupervisorLabel(item.targetLegenda)}</strong>
+                            </>
+                          )}
+                        </div>
+                        {item.reason && (
+                          <p className="text-slate-500">{item.reason}</p>
+                        )}
+                        {isCalendarSync && (
+                          <p className="text-amber-700 font-medium">
+                            Escala atualizada — falta atualizar o Google Calendar.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isCalendarSync ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleAdminPermutaAction(item, 'sync')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Calendar className="w-3.5 h-3.5" />
+                            )}
+                            <span>Atualizar Agenda</span>
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleAdminPermutaAction(item, 'accept')
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Aceitar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleAdminPermutaAction(item, 'reject')
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer disabled:opacity-50"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Recusar</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Previsões de indisponibilidade a confirmar */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -463,7 +680,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
               aria-hidden="true"
             />
             <h2 className="text-sm font-semibold text-slate-900">
-              Indisponibilidades previstas (a confirmar)
+              Indisponibilidades a confirmar
             </h2>
           </div>
 
@@ -513,8 +730,8 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                         <span className="text-xs font-mono text-slate-700 tabular-nums">
                           · {periodLabel}
                         </span>
-                        <span className="text-xs text-slate-500 tabular-nums">
-                          ({days} {days === 1 ? 'dia' : 'dias'})
+                        <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                          {days}d
                         </span>
                       </div>
 
@@ -657,7 +874,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                         <span>Abrir escala</span>
                         <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
-                      {m.status !== 'archived' && (
+                      {m.status === 'draft' && (
                         <button
                           type="button"
                           onClick={() => onOpenPublishMonth(m.monthKey)}
@@ -685,7 +902,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
               aria-hidden="true"
             />
             <h2 className="text-sm font-semibold text-slate-900">
-              Indisponibilidades confirmadas da equipe
+              Indisponibilidades confirmadas
             </h2>
           </div>
 
@@ -732,8 +949,8 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                           <span className="text-xs font-mono text-slate-700 tabular-nums">
                             · {periodLabel}
                           </span>
-                          <span className="text-xs text-slate-500 tabular-nums">
-                            ({days} {days === 1 ? 'dia' : 'dias'})
+                          <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                            {days}d
                           </span>
                         </div>
                         <div className="mt-0.5 text-xs text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">

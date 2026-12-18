@@ -26,6 +26,11 @@ import type {
   AuditLogEntry,
   GlobalSettings,
   MonthlySchedule,
+  DayScheduleRow,
+  PermutaCalendarSyncStatus,
+  PermutaRecord,
+  PermutaStatus,
+  PermutaType,
   RosterFull,
   RosterMember,
   RosterPrivate,
@@ -1142,4 +1147,185 @@ export async function deletePushToken(tokenId: string): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+function mapPermutaDoc(
+  id: string,
+  data: Record<string, unknown>
+): PermutaRecord {
+  return {
+    id,
+    type: data.type === 'simples' ? 'simples' : 'casada',
+    requesterUid: String(data.requesterUid || ''),
+    requesterEmail: String(data.requesterEmail || ''),
+    requesterName: String(data.requesterName || ''),
+    requesterLegenda: String(data.requesterLegenda || ''),
+    fromMonthKey: String(data.fromMonthKey || ''),
+    fromDay: Number(data.fromDay ?? 1),
+    fromDate: String(data.fromDate || ''),
+    targetLegenda: String(data.targetLegenda || ''),
+    targetName: String(data.targetName || ''),
+    targetEmail: String(data.targetEmail || ''),
+    toMonthKey: String(data.toMonthKey || ''),
+    toDay: Number(data.toDay ?? 0),
+    toDate: String(data.toDate || ''),
+    reason: String(data.reason || ''),
+    status: (data.status as PermutaStatus) || 'pending',
+    respondedByUid: String(data.respondedByUid || ''),
+    respondedByName: String(data.respondedByName || ''),
+    respondedByRole:
+      data.respondedByRole === 'admin'
+        ? 'admin'
+        : data.respondedByRole === 'target'
+        ? 'target'
+        : '',
+    responseNote: String(data.responseNote || ''),
+    calendarSyncStatus:
+      (data.calendarSyncStatus as PermutaCalendarSyncStatus) || 'not_needed',
+    calendarSyncNote: String(data.calendarSyncNote || ''),
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+  };
+}
+
+export async function fetchPermutas(): Promise<PermutaRecord[]> {
+  const path = 'permutas';
+  try {
+    const q = query(
+      collection(db, 'permutas'),
+      orderBy('createdAt', 'desc'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapPermutaDoc(d.id, d.data()));
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    const msg = err instanceof Error ? err.message : '';
+    if (
+      code === 'permission-denied' ||
+      msg.includes('Missing or insufficient permissions')
+    ) {
+      return [];
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createPermuta(payload: {
+  type: PermutaType;
+  requesterUid: string;
+  requesterEmail: string;
+  requesterName: string;
+  requesterLegenda: string;
+  fromMonthKey: string;
+  fromDay: number;
+  fromDate: string;
+  targetLegenda: string;
+  targetName: string;
+  targetEmail: string;
+  toMonthKey: string;
+  toDay: number;
+  toDate: string;
+  reason: string;
+  status?: 'pending' | 'approved';
+  respondedByUid?: string;
+  respondedByName?: string;
+  respondedByRole?: 'target' | 'admin' | '';
+  calendarSyncStatus?: PermutaCalendarSyncStatus;
+}): Promise<string> {
+  const id = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `permutas/${id}`;
+  const isApproved = payload.status === 'approved';
+  try {
+    await setDoc(doc(db, 'permutas', id), {
+      type: payload.type,
+      requesterUid: payload.requesterUid.slice(0, 128),
+      requesterEmail: payload.requesterEmail.trim().toLowerCase().slice(0, 200),
+      requesterName: payload.requesterName.trim().slice(0, 100),
+      requesterLegenda: payload.requesterLegenda.trim().toUpperCase().slice(0, 8),
+      fromMonthKey: payload.fromMonthKey,
+      fromDay: Number(payload.fromDay),
+      fromDate: payload.fromDate,
+      targetLegenda: payload.targetLegenda.trim().toUpperCase().slice(0, 8),
+      targetName: payload.targetName.trim().slice(0, 100),
+      targetEmail: payload.targetEmail.trim().toLowerCase().slice(0, 200),
+      toMonthKey: payload.type === 'casada' ? payload.toMonthKey : '',
+      toDay: payload.type === 'casada' ? Number(payload.toDay) : 0,
+      toDate: payload.type === 'casada' ? payload.toDate : '',
+      reason: payload.reason.trim().slice(0, 500),
+      status: isApproved ? 'approved' : 'pending',
+      respondedByUid: isApproved
+        ? (payload.respondedByUid || '').slice(0, 128)
+        : '',
+      respondedByName: isApproved
+        ? (payload.respondedByName || '').trim().slice(0, 100)
+        : '',
+      respondedByRole: isApproved ? payload.respondedByRole || 'admin' : '',
+      responseNote: '',
+      calendarSyncStatus: isApproved
+        ? payload.calendarSyncStatus || 'not_needed'
+        : 'not_needed',
+      calendarSyncNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePermutaRecord(
+  id: string,
+  updates: {
+    status?: PermutaStatus;
+    respondedByUid?: string;
+    respondedByName?: string;
+    respondedByRole?: 'target' | 'admin' | '';
+    responseNote?: string;
+    calendarSyncStatus?: PermutaCalendarSyncStatus;
+    calendarSyncNote?: string;
+  }
+): Promise<void> {
+  const path = `permutas/${id}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.status !== undefined) payload.status = updates.status;
+    if (updates.respondedByUid !== undefined)
+      payload.respondedByUid = updates.respondedByUid.slice(0, 128);
+    if (updates.respondedByName !== undefined)
+      payload.respondedByName = updates.respondedByName.trim().slice(0, 100);
+    if (updates.respondedByRole !== undefined)
+      payload.respondedByRole = updates.respondedByRole;
+    if (updates.responseNote !== undefined)
+      payload.responseNote = updates.responseNote.trim().slice(0, 500);
+    if (updates.calendarSyncStatus !== undefined)
+      payload.calendarSyncStatus = updates.calendarSyncStatus;
+    if (updates.calendarSyncNote !== undefined)
+      payload.calendarSyncNote = updates.calendarSyncNote.trim().slice(0, 300);
+
+    await updateDoc(doc(db, 'permutas', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function applyPermutaToMonthDays(
+  monthKey: string,
+  days: DayScheduleRow[],
+  updatedBy: string
+): Promise<void> {
+  const path = `months/${monthKey}`;
+  try {
+    await updateDoc(doc(db, 'months', monthKey), {
+      days: days.slice(0, 31),
+      updatedAt: serverTimestamp(),
+      updatedBy: (auth.currentUser?.email || updatedBy || '').slice(0, 200),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 

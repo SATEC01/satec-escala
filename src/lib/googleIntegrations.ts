@@ -306,3 +306,201 @@ export async function publishAgendaToGoogleCalendar(
     errors,
   };
 }
+
+export interface SyncSpecificDaysResult {
+  updatedConvite: number;
+  updatedEscala: number;
+  errors: string[];
+}
+
+export async function syncSpecificDaysInGoogleCalendar(
+  dayUpdates: Array<{
+    isoDate: string;
+    newEvent: AgendaEventDraft | null;
+  }>,
+  settings: GlobalSettings,
+  accessToken: string,
+  onProgress?: (msg: string) => void
+): Promise<SyncSpecificDaysResult> {
+  let updatedConvite = 0;
+  let updatedEscala = 0;
+  const errors: string[] = [];
+
+  const conviteId = settings.agendaConviteId.trim();
+  const escalaId = settings.agendaEscalaId.trim();
+
+  const parseErrorMsg = async (res: Response) => {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const j = await res.json();
+      msg = j?.error?.message || msg;
+    } catch {
+      // ignore
+    }
+    return msg;
+  };
+
+  const listDayEvents = async (
+    calendarId: string,
+    isoDate: string
+  ): Promise<GoogleCalendarEventItem[]> => {
+    const prevDate = addDaysIso(isoDate, -1);
+    const nextDate = addDaysIso(isoDate, 2);
+    const params = new URLSearchParams({
+      timeMin: `${prevDate}T00:00:00Z`,
+      timeMax: `${nextDate}T00:00:00Z`,
+      singleEvents: 'false',
+      maxResults: '250',
+    });
+
+    const res = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+        calendarId
+      )}/events?${params.toString()}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+
+    if (res.status === 401) {
+      throw new GoogleWorkspaceError(
+        'Sessão do Google Calendar expirada. Autorize novamente.',
+        401
+      );
+    }
+
+    if (!res.ok) {
+      throw new GoogleWorkspaceError(await parseErrorMsg(res), res.status);
+    }
+
+    const data = (await res.json()) as { items?: GoogleCalendarEventItem[] };
+    const matched: GoogleCalendarEventItem[] = [];
+    for (const item of data.items ?? []) {
+      if (!item.id || item.status === 'cancelled') continue;
+      if (item.start?.date === isoDate) {
+        matched.push(item);
+      } else if (item.start?.dateTime && item.start.dateTime.slice(0, 10) === isoDate) {
+        matched.push(item);
+      }
+    }
+    return matched;
+  };
+
+  const deleteEvent = async (calendarId: string, eventId: string) => {
+    const res = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+        calendarId
+      )}/events/${encodeURIComponent(eventId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+
+    if (res.status === 401) {
+      throw new GoogleWorkspaceError(
+        'Sessão do Google Calendar expirada. Autorize novamente.',
+        401
+      );
+    }
+    if (res.status === 404 || res.status === 410) return;
+    if (!res.ok) {
+      throw new GoogleWorkspaceError(await parseErrorMsg(res), res.status);
+    }
+  };
+
+  const postEvent = async (
+    calendarId: string,
+    body: Record<string, unknown>
+  ) => {
+    const res = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+        calendarId
+      )}/events`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      }
+    );
+
+    if (res.status === 401) {
+      throw new GoogleWorkspaceError(
+        'Sessão do Google Calendar expirada. Autorize novamente.',
+        401
+      );
+    }
+    if (!res.ok) {
+      throw new GoogleWorkspaceError(await parseErrorMsg(res), res.status);
+    }
+  };
+
+  for (const entry of dayUpdates) {
+    const { isoDate, newEvent } = entry;
+    const brDate = isoDate.split('-').reverse().join('/');
+    onProgress?.(`Atualizando dia ${brDate} no Google Calendar...`);
+
+    if (conviteId) {
+      try {
+        const existing = await listDayEvents(conviteId, isoDate);
+        for (const ev of existing) {
+          if (ev.id) await deleteEvent(conviteId, ev.id);
+        }
+        if (newEvent) {
+          const payload: Record<string, unknown> = {
+            summary: 'SUP',
+            description: settings.calDescricao,
+            location: settings.calLocal,
+            start: { date: newEvent.startDate },
+            end: { date: newEvent.endDate },
+          };
+          if (newEvent.attendeeEmail) {
+            payload.attendees = [{ email: newEvent.attendeeEmail }];
+          }
+          await postEvent(conviteId, payload);
+          updatedConvite++;
+        }
+      } catch (err) {
+        if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
+        errors.push(
+          `Agenda Convite (${brDate}): ${
+            err instanceof Error ? err.message : 'erro'
+          }`
+        );
+      }
+    }
+
+    if (escalaId) {
+      try {
+        const existing = await listDayEvents(escalaId, isoDate);
+        for (const ev of existing) {
+          if (ev.id) await deleteEvent(escalaId, ev.id);
+        }
+        if (newEvent) {
+          const payload: Record<string, unknown> = {
+            summary: newEvent.summary,
+            description: settings.calDescricao,
+            location: settings.calLocal,
+            start: { date: newEvent.startDate },
+            end: { date: newEvent.endDate },
+          };
+          await postEvent(escalaId, payload);
+          updatedEscala++;
+        }
+      } catch (err) {
+        if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
+        errors.push(
+          `Agenda Escala (${brDate}): ${
+            err instanceof Error ? err.message : 'erro'
+          }`
+        );
+      }
+    }
+  }
+
+  return { updatedConvite, updatedEscala, errors };
+}
+

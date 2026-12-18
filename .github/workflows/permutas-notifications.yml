@@ -1,0 +1,40 @@
+name: Permutas Notifications (Escala TIOP)
+
+on:
+  schedule:
+    # A cada 30 min entre 07h e 23h (Brasília, UTC-3 -> 10h-23h e 00h-02h UTC)
+    - cron: '*/30 10-23,0-2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Simular envio sem disparar notificações reais'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  send_permutas_notifications:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install notification dependencies
+        run: |
+          echo '{"private":true,"type":"module"}' > scripts/package.json
+          npm --prefix scripts install --no-audit --no-fund firebase-admin nodemailer
+
+      - name: Run permutas notification check
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          NOTIFY_MODE: permutas
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: node scripts/send-notifications.mjs

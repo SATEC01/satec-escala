@@ -2,15 +2,19 @@ import React, { useMemo, useState } from 'react';
 import {
   CalendarDays,
   CalendarOff,
+  ArrowLeftRight,
   ArrowRight,
+  Calendar,
   Plus,
   Clock,
   Check,
+  X,
   Loader2,
 } from 'lucide-react';
 import type {
   GlobalSettings,
   MonthlySchedule,
+  PermutaRecord,
   RosterFull,
   UnavailabilityRecord,
 } from '../../types/escala';
@@ -29,10 +33,16 @@ interface SupervisorHomeViewProps {
   userUid: string;
   months: MonthlySchedule[];
   unavailabilities: UnavailabilityRecord[];
+  permutas: PermutaRecord[];
+  isAdmin: boolean;
   settings: GlobalSettings;
   onOpenScheduleMonth: (monthKey: string) => void;
   onOpenUnavailabilities: () => void;
+  onOpenPermutas: () => void;
   onConfirmUnavailability: (item: UnavailabilityRecord) => Promise<void>;
+  onAcceptPermuta: (item: PermutaRecord) => Promise<string | null>;
+  onRejectPermuta: (item: PermutaRecord) => Promise<void>;
+  onSyncPermutaCalendar: (item: PermutaRecord) => Promise<string | null>;
 }
 
 const MONTH_SHORT_CAP_PT = [
@@ -114,15 +124,26 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   userUid,
   months,
   unavailabilities,
+  permutas,
+  isAdmin,
   settings,
   onOpenScheduleMonth,
   onOpenUnavailabilities,
+  onOpenPermutas,
   onConfirmUnavailability,
+  onAcceptPermuta,
+  onRejectPermuta,
+  onSyncPermutaCalendar,
 }) => {
   const [showPastShifts, setShowPastShifts] = useState(false);
   const [showPastUnavail, setShowPastUnavail] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [permutaBusyId, setPermutaBusyId] = useState<string | null>(null);
+  const [permutaNotice, setPermutaNotice] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   const leg = userLegenda.trim().toUpperCase();
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
@@ -253,6 +274,64 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
     }
   };
 
+  const actionablePermutas = useMemo(() => {
+    return permutas.filter((p) => {
+      if (p.status === 'pending') {
+        if (leg && p.targetLegenda === leg) return true;
+        if (isAdmin) return true;
+        return false;
+      }
+      if (
+        p.status === 'approved' &&
+        (p.calendarSyncStatus === 'pending' ||
+          p.calendarSyncStatus === 'failed') &&
+        (isAdmin || p.respondedByUid === userUid)
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [permutas, leg, isAdmin, userUid]);
+
+  const handleHomePermutaAction = async (
+    item: PermutaRecord,
+    action: 'accept' | 'reject' | 'sync'
+  ) => {
+    setPermutaBusyId(item.id);
+    setPermutaNotice(null);
+    try {
+      if (action === 'accept') {
+        const msg = await onAcceptPermuta(item);
+        setPermutaNotice({
+          type: msg && msg.includes('pendente') ? 'warning' : 'success',
+          text: msg || 'Permuta aceita e escala atualizada.',
+        });
+      } else if (action === 'reject') {
+        await onRejectPermuta(item);
+        setPermutaNotice({
+          type: 'success',
+          text: 'Solicitação de permuta recusada.',
+        });
+      } else {
+        const msg = await onSyncPermutaCalendar(item);
+        setPermutaNotice({
+          type: msg && msg.includes('Erro') ? 'error' : 'success',
+          text: msg || 'Google Calendar atualizado.',
+        });
+      }
+    } catch (err: unknown) {
+      setPermutaNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível concluir a ação na permuta.',
+      });
+    } finally {
+      setPermutaBusyId(null);
+    }
+  };
+
   const renderMonthGroup = (
     group: MonthShiftGroup,
     highlightFirstIso?: string
@@ -378,6 +457,153 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
           </button>
         )}
       </div>
+
+      {/* Permutas pendentes de resposta / agenda */}
+      {(actionablePermutas.length > 0 || permutaNotice) && (
+        <section className="rounded-xl border border-amber-200 bg-white overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-amber-100 bg-amber-50/50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight
+                className="w-4 h-4 text-amber-700 shrink-0"
+                aria-hidden="true"
+              />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Permutas aguardando resposta
+              </h2>
+              {actionablePermutas.length > 0 && (
+                <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums">
+                  {actionablePermutas.length}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenPermutas}
+              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Ver permutas</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="p-5 space-y-3">
+            {permutaNotice && (
+              <div
+                className={`p-3 rounded-lg border text-xs ${
+                  permutaNotice.type === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : permutaNotice.type === 'warning'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                {permutaNotice.text}
+              </div>
+            )}
+
+            {actionablePermutas.length > 0 && (
+              <div className="divide-y divide-slate-100">
+                {actionablePermutas.map((item) => {
+                  const isBusy = permutaBusyId === item.id;
+                  const isCalendarSync = item.status === 'approved';
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5 text-xs">
+                        <div className="font-medium text-slate-900">
+                          <span className="font-mono text-[11px] uppercase text-slate-400 mr-2">
+                            {item.type === 'casada' ? 'Casada' : 'Simples'}
+                          </span>
+                          {item.type === 'casada' ? (
+                            <>
+                              <strong>{item.requesterName || item.requesterLegenda}</strong>{' '}
+                              <span className="font-mono text-slate-600 tabular-nums">
+                                ({formatDateBr(item.fromDate)})
+                              </span>{' '}
+                              ⇄{' '}
+                              <strong>{item.targetName || item.targetLegenda}</strong>{' '}
+                              <span className="font-mono text-slate-600 tabular-nums">
+                                ({formatDateBr(item.toDate)})
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <strong>{item.requesterName || item.requesterLegenda}</strong>{' '}
+                              <span className="font-mono text-slate-600 tabular-nums">
+                                ({formatDateBr(item.fromDate)})
+                              </span>{' '}
+                              →{' '}
+                              <strong>{item.targetName || item.targetLegenda}</strong>
+                            </>
+                          )}
+                        </div>
+                        {item.reason && (
+                          <p className="text-slate-500">{item.reason}</p>
+                        )}
+                        {isCalendarSync && (
+                          <p className="text-amber-700 font-medium">
+                            Escala atualizada — falta atualizar o Google Calendar.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isCalendarSync ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleHomePermutaAction(item, 'sync')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Calendar className="w-3.5 h-3.5" />
+                            )}
+                            <span>Atualizar Agenda</span>
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleHomePermutaAction(item, 'accept')
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Aceitar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                handleHomePermutaAction(item, 'reject')
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer disabled:opacity-50"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Recusar</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Next Shift Highlight */}
       {nextShift && (
@@ -536,8 +762,8 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                         <span className="text-sm font-semibold text-slate-900 font-mono tabular-nums">
                           {periodLabel}
                         </span>
-                        <span className="text-xs text-slate-500 tabular-nums">
-                          · {days} {days === 1 ? 'dia' : 'dias'}
+                        <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
+                          {days}d
                         </span>
                       </div>
 
@@ -625,9 +851,11 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-slate-800 font-mono tabular-nums">
                             {periodLabel}{' '}
+                            <span className="text-[11px] font-medium text-slate-400">
+                              {days}d
+                            </span>{' '}
                             <span className="font-sans text-slate-500">
-                              · {days} {days === 1 ? 'dia' : 'dias'} ·{' '}
-                              {item.reason}
+                              · {item.reason}
                             </span>
                           </div>
                           {item.details && (

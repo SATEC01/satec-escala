@@ -5,6 +5,7 @@ import {
   CalendarDays,
   SlidersHorizontal,
   CalendarOff,
+  ArrowLeftRight,
   Share2,
   Printer,
   Settings,
@@ -23,6 +24,8 @@ import type {
   AuditLogEntry,
   GlobalSettings,
   MonthlySchedule,
+  PermutaRecord,
+  PermutaType,
   RosterFull,
   RosterMember,
   Service24hConfig,
@@ -35,7 +38,9 @@ import { isBootstrapAdminEmail } from '../lib/auth';
 import { PWAInstallButton } from './PWAInstallButton';
 import { NotificationToggle } from './NotificationToggle';
 import {
+  applyPermutaToMonthDays,
   confirmUnavailabilitySituation,
+  createPermuta,
   createUnavailability,
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_SERVICE_24H,
@@ -45,6 +50,7 @@ import {
   fetchAllMonths,
   fetchAuditLogs,
   fetchGlobalSettings,
+  fetchPermutas,
   fetchRosterPrivateAll,
   fetchRosterPublic,
   fetchService24hConfig,
@@ -59,20 +65,27 @@ import {
   saveRosterOrder,
   saveService24hConfig,
   seedInitialTIOPWorkspace,
+  updatePermutaRecord,
   updateUnavailability,
   type AdminCollectionRecord,
   type TeamMemberRecord,
 } from '../lib/firestoreService';
 import {
+  buildAgendaEvents,
   buildEmptyMonthDays,
   formatMonthKey,
   getAdjacentMonthKey,
   getDaysInMonth,
   MONTH_NAMES_PT,
 } from '../lib/scheduleEngine';
+import {
+  GoogleWorkspaceError,
+  syncSpecificDaysInGoogleCalendar,
+} from '../lib/googleIntegrations';
 import { ScheduleEditorView } from './escala/ScheduleEditorView';
 import { QuantitativeView } from './escala/QuantitativeView';
 import { UnavailabilitiesView } from './escala/UnavailabilitiesView';
+import { PermutasView } from './escala/PermutasView';
 import { CrtecAndAgendaView } from './escala/CrtecAndAgendaView';
 import { PrintView } from './escala/PrintView';
 import { SettingsAndRosterView } from './escala/SettingsAndRosterView';
@@ -86,6 +99,7 @@ type SectionTab =
   | 'escala'
   | 'quantitativo'
   | 'indisponibilidades'
+  | 'permutas'
   | 'servico24h'
   | 'crtec_agenda'
   | 'imprimir'
@@ -142,6 +156,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const [unavailabilities, setUnavailabilities] = useState<
     UnavailabilityRecord[]
   >([]);
+  const [permutas, setPermutas] = useState<PermutaRecord[]>([]);
   const [service24hConfig, setService24hConfig] =
     useState<Service24hConfig>(DEFAULT_SERVICE_24H);
 
@@ -372,14 +387,17 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         loadedMonths,
         loadedUnavailabilities,
         loadedService24h,
+        loadedPermutas,
       ] = await Promise.all([
         fetchGlobalSettings(),
         fetchRosterPublic(),
         fetchAllMonths(),
         fetchUnavailabilities(resolved.isAdmin, user.uid),
         fetchService24hConfig(),
+        fetchPermutas().catch(() => [] as PermutaRecord[]),
       ]);
       setService24hConfig(loadedService24h);
+      setPermutas(loadedPermutas);
 
       if (loadedSettings) {
         setSettings(loadedSettings);
@@ -452,6 +470,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           'inicio',
           'escala',
           'indisponibilidades',
+          'permutas',
           'servico24h',
           'crtec_agenda',
           'imprimir',
@@ -743,6 +762,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         'inicio',
         'escala',
         'indisponibilidades',
+        'permutas',
         'servico24h',
         'crtec_agenda',
         'imprimir',
@@ -986,6 +1006,529 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     setUnavailabilities(refreshed);
   };
 
+  const syncPermutaDaysToCalendar = async (
+    item: PermutaRecord,
+    monthsSource: MonthlySchedule[],
+    actionLabel = 'Permuta aceita'
+  ): Promise<string> => {
+    const affectedDates: Array<{ monthKey: string; day: number; isoDate: string }> = [
+      { monthKey: item.fromMonthKey, day: item.fromDay, isoDate: item.fromDate },
+    ];
+    if (item.type === 'casada' && item.toMonthKey && item.toDay > 0 && item.toDate) {
+      affectedDates.push({
+        monthKey: item.toMonthKey,
+        day: item.toDay,
+        isoDate: item.toDate,
+      });
+    }
+
+    const dayUpdates: Array<{
+      isoDate: string;
+      newEvent: ReturnType<typeof buildAgendaEvents>[number] | null;
+    }> = [];
+
+    for (const target of affectedDates) {
+      const monthObj = monthsSource.find((m) => m.monthKey === target.monthKey);
+      if (!monthObj || monthObj.status !== 'published') continue;
+      const monthEvents = buildAgendaEvents(monthObj, rosterFull, settings);
+      const dayEvent =
+        monthEvents.find((ev) => ev.day === target.day) || null;
+      dayUpdates.push({ isoDate: target.isoDate, newEvent: dayEvent });
+    }
+
+    if (dayUpdates.length === 0) {
+      await updatePermutaRecord(item.id, {
+        calendarSyncStatus: 'not_needed',
+        calendarSyncNote: '',
+      });
+      const refreshed = await fetchPermutas().catch(() => permutas);
+      setPermutas(refreshed);
+      return 'Nenhuma escala publicada afetada — atualização na agenda não necessária.';
+    }
+
+    const runSyncWithToken = async (token: string) =>
+      syncSpecificDaysInGoogleCalendar(dayUpdates, settings, token);
+
+    try {
+      let token = workspaceToken;
+      if (!token) {
+        token = await onRequestWorkspaceToken();
+      }
+      let result = await runSyncWithToken(token);
+      if (result.errors.length === 0) {
+        await updatePermutaRecord(item.id, {
+          calendarSyncStatus: 'synced',
+          calendarSyncNote: '',
+        });
+        await logChange(
+          'agenda',
+          `Atualizou Google Calendar após permuta ${item.type} (${
+            item.requesterLegenda
+          } ${formatBrDate(item.fromDate)}${
+            item.type === 'casada'
+              ? ` ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)}`
+              : ` → ${item.targetLegenda}`
+          }).`
+        );
+        const refreshed = await fetchPermutas().catch(() => permutas);
+        setPermutas(refreshed);
+        return `${actionLabel}! Escala e Google Calendar atualizados com sucesso.`;
+      }
+      const errSummary = result.errors.slice(0, 2).join('; ').slice(0, 260);
+      await updatePermutaRecord(item.id, {
+        calendarSyncStatus: 'pending',
+        calendarSyncNote: errSummary,
+      });
+      const refreshed = await fetchPermutas().catch(() => permutas);
+      setPermutas(refreshed);
+      return `Escala atualizada, mas a atualização no Google Calendar ficou pendente (${errSummary}).`;
+    } catch (err: unknown) {
+      if (err instanceof GoogleWorkspaceError && err.status === 401) {
+        try {
+          const freshToken = await onRequestWorkspaceToken();
+          const retryResult = await runSyncWithToken(freshToken);
+          if (retryResult.errors.length === 0) {
+            await updatePermutaRecord(item.id, {
+              calendarSyncStatus: 'synced',
+              calendarSyncNote: '',
+            });
+            await logChange(
+              'agenda',
+              `Atualizou Google Calendar após permuta ${item.type} (${
+                item.requesterLegenda
+              } ${formatBrDate(item.fromDate)}${
+                item.type === 'casada'
+                  ? ` ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)}`
+                  : ` → ${item.targetLegenda}`
+              }).`
+            );
+            const refreshed = await fetchPermutas().catch(() => permutas);
+            setPermutas(refreshed);
+            return `${actionLabel}! Escala e Google Calendar atualizados com sucesso.`;
+          }
+        } catch {
+          // Fall through to pending notice below
+        }
+      }
+      const note =
+        err instanceof Error
+          ? err.message.slice(0, 200)
+          : 'Sem autorização/permissão na agenda.';
+      await updatePermutaRecord(item.id, {
+        calendarSyncStatus: 'pending',
+        calendarSyncNote: note,
+      });
+      const refreshed = await fetchPermutas().catch(() => permutas);
+      setPermutas(refreshed);
+      return 'Escala atualizada! A atualização no Google Calendar ficou pendente — um escalante pode clicar em "Atualizar Agenda".';
+    }
+  };
+
+  const applySwapToMonths = async (params: {
+    type: PermutaType;
+    requesterLegenda: string;
+    requesterName: string;
+    fromMonthKey: string;
+    fromDay: number;
+    fromDate: string;
+    targetLegenda: string;
+    targetName: string;
+    toMonthKey: string;
+    toDay: number;
+    toDate: string;
+  }) => {
+    const fromMonth = months.find((m) => m.monthKey === params.fromMonthKey);
+    if (!fromMonth || fromMonth.status === 'archived') {
+      throw new Error(
+        'A escala do dia de saída não está disponível ou já foi arquivada.'
+      );
+    }
+
+    const toMonth =
+      params.type === 'casada'
+        ? months.find((m) => m.monthKey === params.toMonthKey)
+        : null;
+    if (params.type === 'casada' && (!toMonth || toMonth.status === 'archived')) {
+      throw new Error(
+        'A escala do dia de troca não está disponível ou já foi arquivada.'
+      );
+    }
+
+    const reqLeg = params.requesterLegenda.trim().toUpperCase();
+    const tgtLeg = params.targetLegenda.trim().toUpperCase();
+
+    const fromRowOriginal = fromMonth.days.find((d) => d.day === params.fromDay);
+    if (!fromRowOriginal) {
+      throw new Error('Dia de saída não encontrado na escala.');
+    }
+    const fromInT1 = fromRowOriginal.turno1.trim().toUpperCase() === reqLeg;
+    const fromInT2 = fromRowOriginal.turno2.trim().toUpperCase() === reqLeg;
+    if (!fromInT1 && !fromInT2) {
+      throw new Error(
+        `${params.requesterName || reqLeg} não está mais escalado em ${formatBrDate(
+          params.fromDate
+        )}.`
+      );
+    }
+
+    let toInT1 = false;
+    let toInT2 = false;
+    if (params.type === 'casada' && toMonth) {
+      const toRowOriginal = toMonth.days.find((d) => d.day === params.toDay);
+      if (!toRowOriginal) {
+        throw new Error('Dia de destino não encontrado na escala.');
+      }
+      toInT1 = toRowOriginal.turno1.trim().toUpperCase() === tgtLeg;
+      toInT2 = toRowOriginal.turno2.trim().toUpperCase() === tgtLeg;
+      if (!toInT1 && !toInT2) {
+        throw new Error(
+          `${params.targetName || tgtLeg} não está mais escalado em ${formatBrDate(
+            params.toDate
+          )}.`
+        );
+      }
+    }
+
+    // Build updated month days cleanly (handles same-day, same-month, and cross-month swaps)
+    const updatedMonthsMap = new Map<string, MonthlySchedule>();
+
+    const getEditableDays = (monthObj: MonthlySchedule) => {
+      const existing = updatedMonthsMap.get(monthObj.monthKey);
+      if (existing) return existing;
+      const cloned: MonthlySchedule = {
+        ...monthObj,
+        days: monthObj.days.map((d) => ({ ...d })),
+        updatedBy: user.email || currentUserLabel,
+      };
+      updatedMonthsMap.set(monthObj.monthKey, cloned);
+      return cloned;
+    };
+
+    const editedFromMonth = getEditableDays(fromMonth);
+    const editedFromRow = editedFromMonth.days.find(
+      (d) => d.day === params.fromDay
+    )!;
+    if (fromInT1) {
+      editedFromRow.turno1 = tgtLeg;
+    } else if (fromInT2) {
+      editedFromRow.turno2 = tgtLeg;
+    }
+
+    if (params.type === 'casada' && toMonth) {
+      const editedToMonth = getEditableDays(toMonth);
+      const editedToRow = editedToMonth.days.find((d) => d.day === params.toDay)!;
+      if (toInT1) {
+        editedToRow.turno1 = reqLeg;
+      } else if (toInT2) {
+        editedToRow.turno2 = reqLeg;
+      }
+    }
+
+    const updatedList = Array.from(updatedMonthsMap.values());
+    await Promise.all(
+      updatedList.map((m) =>
+        applyPermutaToMonthDays(m.monthKey, m.days, user.email || currentUserLabel)
+      )
+    );
+
+    const nextMonths = months.map(
+      (m) => updatedMonthsMap.get(m.monthKey) || m
+    );
+    setMonths(nextMonths);
+
+    const needsCalendarSync = updatedList.some((m) => m.status === 'published');
+    return { nextMonths, needsCalendarSync };
+  };
+
+  const handleCreatePermuta = async (payload: {
+    type: PermutaType;
+    requesterLegenda: string;
+    fromMonthKey: string;
+    fromDay: number;
+    fromDate: string;
+    targetLegenda: string;
+    toMonthKey: string;
+    toDay: number;
+    toDate: string;
+    reason: string;
+  }): Promise<string | null> => {
+    const isAdminExec = Boolean(roleInfo?.isAdmin);
+    const reqLeg = isAdminExec
+      ? payload.requesterLegenda.trim().toUpperCase()
+      : (effectiveUserLegenda || payload.requesterLegenda).trim().toUpperCase();
+    const tgtLeg = payload.targetLegenda.trim().toUpperCase();
+    const reqMember = rosterFull.find(
+      (m) => m.legenda.trim().toUpperCase() === reqLeg
+    );
+    const tgtMember = rosterFull.find(
+      (m) => m.legenda.trim().toUpperCase() === tgtLeg
+    );
+    const reqName = reqMember
+      ? `${reqMember.grad} ${reqMember.nomeGuerra}`.trim()
+      : currentUserLabel;
+    const reqEmail = reqMember?.email || (isAdminExec ? '' : user.email || '');
+    const tgtName = tgtMember
+      ? `${tgtMember.grad} ${tgtMember.nomeGuerra}`.trim()
+      : tgtLeg;
+    const tgtEmail = tgtMember?.email || '';
+
+    const summary =
+      payload.type === 'casada'
+        ? `permuta casada: ${reqName} (${reqLeg}, ${formatBrDate(
+            payload.fromDate
+          )}) ⇄ ${tgtName} (${tgtLeg}, ${formatBrDate(payload.toDate)})`
+        : `permuta simples: ${reqName} (${reqLeg}, ${formatBrDate(
+            payload.fromDate
+          )}) → ${tgtName} (${tgtLeg})`;
+
+    // Admin/Escalante não solicita — executa imediatamente e alerta os envolvidos
+    if (isAdminExec) {
+      const { nextMonths, needsCalendarSync } = await applySwapToMonths({
+        type: payload.type,
+        requesterLegenda: reqLeg,
+        requesterName: reqName,
+        fromMonthKey: payload.fromMonthKey,
+        fromDay: payload.fromDay,
+        fromDate: payload.fromDate,
+        targetLegenda: tgtLeg,
+        targetName: tgtName,
+        toMonthKey: payload.toMonthKey,
+        toDay: payload.toDay,
+        toDate: payload.toDate,
+      });
+
+      const createdId = await createPermuta({
+        type: payload.type,
+        requesterUid: user.uid,
+        requesterEmail: reqEmail,
+        requesterName: reqName,
+        requesterLegenda: reqLeg,
+        fromMonthKey: payload.fromMonthKey,
+        fromDay: payload.fromDay,
+        fromDate: payload.fromDate,
+        targetLegenda: tgtLeg,
+        targetName: tgtName,
+        targetEmail: tgtEmail,
+        toMonthKey: payload.toMonthKey,
+        toDay: payload.toDay,
+        toDate: payload.toDate,
+        reason: payload.reason,
+        status: 'approved',
+        respondedByUid: user.uid,
+        respondedByName: currentUserLabel,
+        respondedByRole: 'admin',
+        calendarSyncStatus: needsCalendarSync ? 'pending' : 'not_needed',
+      });
+
+      await logChange(
+        'permuta',
+        `Executou ${summary} [como Escalante/Admin] e aplicou a troca na escala${
+          payload.reason ? ` — ${payload.reason}` : ''
+        }.`
+      );
+
+      const refreshed = await fetchPermutas();
+      setPermutas(refreshed);
+
+      if (needsCalendarSync) {
+        const createdRecord: PermutaRecord = {
+          id: createdId,
+          type: payload.type,
+          status: 'approved',
+          requesterUid: user.uid,
+          requesterEmail: reqEmail,
+          requesterName: reqName,
+          requesterLegenda: reqLeg,
+          fromMonthKey: payload.fromMonthKey,
+          fromDay: payload.fromDay,
+          fromDate: payload.fromDate,
+          targetLegenda: tgtLeg,
+          targetName: tgtName,
+          targetEmail: tgtEmail,
+          toMonthKey: payload.toMonthKey,
+          toDay: payload.toDay,
+          toDate: payload.toDate,
+          reason: payload.reason,
+          respondedByUid: user.uid,
+          respondedByName: currentUserLabel,
+          respondedByRole: 'admin',
+          responseNote: '',
+          calendarSyncStatus: 'pending',
+          calendarSyncNote: '',
+        };
+        return await syncPermutaDaysToCalendar(
+          createdRecord,
+          nextMonths,
+          'Permuta executada'
+        );
+      }
+
+      return 'Permuta executada e escala atualizada! Os envolvidos serão alertados.';
+    }
+
+    // Supervisor solicita -> vai para aceite do substituto
+    await createPermuta({
+      type: payload.type,
+      requesterUid: user.uid,
+      requesterEmail: reqEmail,
+      requesterName: reqName,
+      requesterLegenda: reqLeg,
+      fromMonthKey: payload.fromMonthKey,
+      fromDay: payload.fromDay,
+      fromDate: payload.fromDate,
+      targetLegenda: tgtLeg,
+      targetName: tgtName,
+      targetEmail: tgtEmail,
+      toMonthKey: payload.toMonthKey,
+      toDay: payload.toDay,
+      toDate: payload.toDate,
+      reason: payload.reason,
+    });
+
+    await logChange(
+      'permuta',
+      `Solicitou ${summary}${payload.reason ? ` — ${payload.reason}` : ''}.`
+    );
+
+    const refreshed = await fetchPermutas();
+    setPermutas(refreshed);
+    return 'Solicitação de permuta registrada! Ela já aparece na Home do substituto para aceite.';
+  };
+
+  const handleAcceptPermuta = async (
+    item: PermutaRecord
+  ): Promise<string | null> => {
+    if (item.status !== 'pending') {
+      throw new Error('Esta permuta não está mais pendente.');
+    }
+
+    const reqLeg = item.requesterLegenda.trim().toUpperCase();
+    const tgtLeg = item.targetLegenda.trim().toUpperCase();
+
+    const { nextMonths, needsCalendarSync } = await applySwapToMonths({
+      type: item.type,
+      requesterLegenda: reqLeg,
+      requesterName: item.requesterName,
+      fromMonthKey: item.fromMonthKey,
+      fromDay: item.fromDay,
+      fromDate: item.fromDate,
+      targetLegenda: tgtLeg,
+      targetName: item.targetName,
+      toMonthKey: item.toMonthKey,
+      toDay: item.toDay,
+      toDate: item.toDate,
+    });
+
+    const isTargetUser =
+      effectiveUserLegenda !== '' && effectiveUserLegenda === tgtLeg;
+    const respondedByRole: 'target' | 'admin' = isTargetUser
+      ? 'target'
+      : 'admin';
+
+    await updatePermutaRecord(item.id, {
+      status: 'approved',
+      respondedByUid: user.uid,
+      respondedByName: currentUserLabel,
+      respondedByRole,
+      calendarSyncStatus: needsCalendarSync ? 'pending' : 'not_needed',
+      calendarSyncNote: '',
+    });
+
+    const swapDesc =
+      item.type === 'casada'
+        ? `permuta casada (${item.requesterName || reqLeg} ${formatBrDate(
+            item.fromDate
+          )} ⇄ ${item.targetName || tgtLeg} ${formatBrDate(item.toDate)})`
+        : `permuta simples (${item.requesterName || reqLeg} ${formatBrDate(
+            item.fromDate
+          )} → ${item.targetName || tgtLeg})`;
+
+    await logChange(
+      'permuta',
+      `Aceitou ${swapDesc}${
+        respondedByRole === 'admin' ? ' [como Escalante/Admin]' : ''
+      } e aplicou a troca na escala.`
+    );
+
+    const refreshed = await fetchPermutas();
+    setPermutas(refreshed);
+
+    if (needsCalendarSync) {
+      return await syncPermutaDaysToCalendar(item, nextMonths);
+    }
+
+    return 'Permuta aceita e escala atualizada com sucesso.';
+  };
+
+  const handleRejectPermuta = async (item: PermutaRecord) => {
+    const tgtLeg = item.targetLegenda.trim().toUpperCase();
+    const isTargetUser =
+      effectiveUserLegenda !== '' && effectiveUserLegenda === tgtLeg;
+    const respondedByRole: 'target' | 'admin' = isTargetUser
+      ? 'target'
+      : 'admin';
+
+    await updatePermutaRecord(item.id, {
+      status: 'rejected',
+      respondedByUid: user.uid,
+      respondedByName: currentUserLabel,
+      respondedByRole,
+    });
+
+    const swapDesc =
+      item.type === 'casada'
+        ? `permuta casada (${item.requesterLegenda} ${formatBrDate(
+            item.fromDate
+          )} ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)})`
+        : `permuta simples (${item.requesterLegenda} ${formatBrDate(
+            item.fromDate
+          )} → ${item.targetLegenda})`;
+
+    await logChange(
+      'permuta',
+      `Recusou ${swapDesc}${
+        respondedByRole === 'admin' ? ' [como Escalante/Admin]' : ''
+      }.`
+    );
+
+    const refreshed = await fetchPermutas();
+    setPermutas(refreshed);
+  };
+
+  const handleCancelPermuta = async (item: PermutaRecord) => {
+    const isRequester =
+      item.requesterUid === user.uid ||
+      (effectiveUserLegenda !== '' &&
+        effectiveUserLegenda === item.requesterLegenda.trim().toUpperCase());
+
+    await updatePermutaRecord(item.id, {
+      status: 'cancelled',
+      respondedByUid: user.uid,
+      respondedByName: currentUserLabel,
+      respondedByRole: isRequester ? '' : 'admin',
+    });
+
+    const swapDesc =
+      item.type === 'casada'
+        ? `permuta casada (${item.requesterLegenda} ${formatBrDate(
+            item.fromDate
+          )} ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)})`
+        : `permuta simples (${item.requesterLegenda} ${formatBrDate(
+            item.fromDate
+          )} → ${item.targetLegenda})`;
+
+    await logChange('permuta', `Cancelou ${swapDesc}.`);
+
+    const refreshed = await fetchPermutas();
+    setPermutas(refreshed);
+  };
+
+  const handleSyncPermutaCalendar = async (
+    item: PermutaRecord
+  ): Promise<string | null> => {
+    return await syncPermutaDaysToCalendar(item, months);
+  };
+
   if (isLoadingBoot) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -1136,6 +1679,21 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
   const hasHomeTab = isDutySupervisor || roleInfo.isAdmin;
 
+  const pendingPermutasBadgeCount = permutas.filter((p) => {
+    if (p.status === 'pending') {
+      if (roleInfo.isAdmin) return true;
+      return effectiveUserLegenda !== '' && p.targetLegenda === effectiveUserLegenda;
+    }
+    if (
+      p.status === 'approved' &&
+      (p.calendarSyncStatus === 'pending' || p.calendarSyncStatus === 'failed') &&
+      (roleInfo.isAdmin || p.respondedByUid === user.uid)
+    ) {
+      return true;
+    }
+    return false;
+  }).length;
+
   const navItems: Array<{
     id: SectionTab;
     label: string;
@@ -1166,6 +1724,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: 'indisponibilidades',
       label: 'Indisponibilidades',
       icon: <CalendarOff className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'permutas',
+      label: 'Permutas',
+      icon: <ArrowLeftRight className="w-4 h-4 shrink-0" />,
+      badge: pendingPermutasBadgeCount > 0 ? pendingPermutasBadgeCount : undefined,
     },
     {
       id: 'servico24h',
@@ -1358,7 +1922,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             </button>
 
             <h1 className="text-sm sm:text-base font-semibold tracking-tight text-slate-900 truncate">
-              Escala da Supervisão Técnica - TIOP BSB
+              Escala TIOP BSB
             </h1>
           </div>
 
@@ -1408,12 +1972,18 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               userUid={user.uid}
               months={months}
               unavailabilities={unavailabilities}
+              permutas={permutas}
+              isAdmin={roleInfo.isAdmin}
               settings={settings}
               onOpenScheduleMonth={(monthKey) =>
                 navigateToTab('escala', monthKey)
               }
               onOpenUnavailabilities={() => navigateToTab('indisponibilidades')}
+              onOpenPermutas={() => navigateToTab('permutas')}
               onConfirmUnavailability={handleConfirmUnavailability}
+              onAcceptPermuta={handleAcceptPermuta}
+              onRejectPermuta={handleRejectPermuta}
+              onSyncPermutaCalendar={handleSyncPermutaCalendar}
             />
           ) : activeTab === 'inicio' && roleInfo.isAdmin ? (
             <AdminHomeView
@@ -1423,6 +1993,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               roster={rosterFull}
               months={months}
               unavailabilities={unavailabilities}
+              permutas={permutas}
               settings={settings}
               onOpenScheduleMonth={(monthKey) =>
                 navigateToTab('escala', monthKey)
@@ -1431,9 +2002,29 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 navigateToTab('crtec_agenda', monthKey)
               }
               onOpenUnavailabilities={() => navigateToTab('indisponibilidades')}
+              onOpenPermutas={() => navigateToTab('permutas')}
               onOpenRoster={() => navigateToTab('dados')}
               onOpenNewMonthModal={() => openOverlay('newMonth')}
               onConfirmUnavailability={handleConfirmUnavailability}
+              onAcceptPermuta={handleAcceptPermuta}
+              onRejectPermuta={handleRejectPermuta}
+              onSyncPermutaCalendar={handleSyncPermutaCalendar}
+            />
+          ) : activeTab === 'permutas' ? (
+            <PermutasView
+              months={months}
+              roster={rosterFull}
+              unavailabilities={unavailabilities}
+              permutas={permutas}
+              isAdmin={roleInfo.isAdmin}
+              userUid={user.uid}
+              userLegenda={effectiveUserLegenda}
+              userLabel={currentUserLabel}
+              onCreatePermuta={handleCreatePermuta}
+              onAcceptPermuta={handleAcceptPermuta}
+              onRejectPermuta={handleRejectPermuta}
+              onCancelPermuta={handleCancelPermuta}
+              onSyncPermutaCalendar={handleSyncPermutaCalendar}
             />
           ) : activeTab === 'dados' ? (
             <SettingsAndRosterView

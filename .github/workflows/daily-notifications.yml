@@ -30,14 +30,17 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install firebase-admin
+      - name: Install notification dependencies
         run: |
           echo '{"private":true,"type":"module"}' > scripts/package.json
-          npm --prefix scripts install --no-audit --no-fund firebase-admin
+          npm --prefix scripts install --no-audit --no-fund firebase-admin nodemailer
 
       - name: Run daily notification check
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          NOTIFY_MODE: all
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           TARGET_DATE: ${{ inputs.target_date || '' }}
         run: node scripts/send-notifications.mjs

@@ -192,6 +192,7 @@ export type AuditLogCategory =
   | 'escala'
   | 'quantitativo'
   | 'indisponibilidade'
+  | 'permuta'
   | 'usuario'
   | 'parametros'
   | 'servico24h'
@@ -207,3 +208,40 @@ export interface AuditLogEntry {
   message: string;
   createdAt?: unknown;
 }
+
+export type PermutaType = 'casada' | 'simples';
+export type PermutaStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+export type PermutaCalendarSyncStatus =
+  | 'not_needed'
+  | 'pending'
+  | 'synced'
+  | 'failed';
+
+export interface PermutaRecord {
+  id: string;
+  type: PermutaType;
+  requesterUid: string;
+  requesterEmail: string;
+  requesterName: string;
+  requesterLegenda: string;
+  fromMonthKey: string;
+  fromDay: number;
+  fromDate: string; // YYYY-MM-DD
+  targetLegenda: string;
+  targetName: string;
+  targetEmail: string;
+  toMonthKey: string; // YYYY-MM or '' for simples
+  toDay: number; // 1..31 or 0 for simples
+  toDate: string; // YYYY-MM-DD or '' for simples
+  reason: string;
+  status: PermutaStatus;
+  respondedByUid: string;
+  respondedByName: string;
+  respondedByRole: 'target' | 'admin' | '';
+  responseNote: string;
+  calendarSyncStatus: PermutaCalendarSyncStatus;
+  calendarSyncNote: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
