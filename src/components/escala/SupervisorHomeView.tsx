@@ -320,7 +320,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         const msg = await onAcceptPermuta(item);
         setPermutaNotice({
           type: msg && msg.includes('pendente') ? 'warning' : 'success',
-          text: msg || 'Permuta aceita! Escala e agenda atualizadas.',
+          text: msg || 'Permuta aceita e escala atualizada.',
         });
       } else if (action === 'reject') {
         await onRejectPermuta(item);

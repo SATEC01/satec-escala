@@ -1250,7 +1250,7 @@ export async function createPermuta(payload: {
     )
   ).slice(0, 4);
   try {
-    await setDoc(doc(db, 'permutas', id), {
+    const docData: Record<string, unknown> = {
       type: payload.type,
       requesterUid: payload.requesterUid.slice(0, 128),
       requesterEmail: payload.requesterEmail.trim().toLowerCase().slice(0, 200),
@@ -1279,10 +1279,13 @@ export async function createPermuta(payload: {
         ? payload.calendarSyncStatus || 'not_needed'
         : 'not_needed',
       calendarSyncNote: '',
-      acknowledgedByLegendas: ackList,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (ackList.length > 0) {
+      docData.acknowledgedByLegendas = ackList;
+    }
+    await setDoc(doc(db, 'permutas', id), docData);
     return id;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);

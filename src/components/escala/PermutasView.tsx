@@ -422,7 +422,11 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     setFormFeedback(null);
 
     if (!effectiveRequesterLeg) {
-      setFormError('Nenhum supervisor solicitante identificado.');
+      setFormError(
+        isExecuteMode
+          ? 'Nenhum supervisor substituído identificado.'
+          : 'Nenhum supervisor solicitante identificado.'
+      );
       return;
     }
     if (!selectedFromShift) {
@@ -694,10 +698,10 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                   swapType === 'casada' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
                 } gap-4`}
               >
-                {/* Solicitante */}
+                {/* Solicitante / Substituído */}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">
-                    Solicitante
+                    {isExecuteMode ? 'Substituído' : 'Solicitante'}
                   </label>
                   {isExecuteMode ? (
                     <select

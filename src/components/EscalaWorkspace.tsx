@@ -1128,7 +1128,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
   };
 
-  const applySwapToMonths = async (params: {
+  const prepareSwapOnMonths = (params: {
     type: PermutaType;
     requesterLegenda: string;
     requesterName: string;
@@ -1197,7 +1197,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       }
     }
 
-    // Build updated month days cleanly (handles same-day, same-month, and cross-month swaps)
+    // Build updated month days cleanly in memory before writing to Firestore
     const updatedMonthsMap = new Map<string, MonthlySchedule>();
 
     const getEditableDays = (monthObj: MonthlySchedule) => {
@@ -1233,19 +1233,25 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
 
     const updatedList = Array.from(updatedMonthsMap.values());
-    await Promise.all(
-      updatedList.map((m) =>
-        applyPermutaToMonthDays(m.monthKey, m.days, user.email || currentUserLabel)
-      )
-    );
-
     const nextMonths = months.map(
       (m) => updatedMonthsMap.get(m.monthKey) || m
     );
-    setMonths(nextMonths);
-
+    // Só sincroniza Google Calendar se a escala afetada já estiver publicada
     const needsCalendarSync = updatedList.some((m) => m.status === 'published');
-    return { nextMonths, needsCalendarSync };
+
+    return { updatedList, nextMonths, needsCalendarSync };
+  };
+
+  const commitSwapToMonths = async (prepared: {
+    updatedList: MonthlySchedule[];
+    nextMonths: MonthlySchedule[];
+  }) => {
+    await Promise.all(
+      prepared.updatedList.map((m) =>
+        applyPermutaToMonthDays(m.monthKey, m.days, user.email || currentUserLabel)
+      )
+    );
+    setMonths(prepared.nextMonths);
   };
 
   const handleCreatePermuta = async (payload: {
@@ -1296,7 +1302,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
     // Admin/Escalante não solicita — executa imediatamente e alerta os envolvidos
     if (isAdminExec) {
-      const { nextMonths, needsCalendarSync } = await applySwapToMonths({
+      // 1. Valida e prepara o ajuste na tabela em memória antes de qualquer gravação
+      const prepared = prepareSwapOnMonths({
         type: payload.type,
         requesterLegenda: reqLeg,
         requesterName: reqName,
@@ -1316,6 +1323,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           ? [effectiveUserLegenda]
           : [];
 
+      // 2. Registra a permuta primeiro (evita alterar a tabela caso falhe permissão/gravação)
       const createdId = await createPermuta({
         type: payload.type,
         requesterUid: user.uid,
@@ -1336,9 +1344,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         respondedByUid: user.uid,
         respondedByName: currentUserLabel,
         respondedByRole: 'admin',
-        calendarSyncStatus: needsCalendarSync ? 'pending' : 'not_needed',
+        calendarSyncStatus: prepared.needsCalendarSync ? 'pending' : 'not_needed',
         acknowledgedByLegendas: initialAckLegs,
       });
+
+      // 3. Aplica o ajuste na tabela da escala
+      await commitSwapToMonths(prepared);
 
       await logChange(
         'permuta',
@@ -1350,7 +1361,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       const refreshed = await fetchPermutas();
       setPermutas(refreshed);
 
-      if (needsCalendarSync) {
+      // 4. Só atualiza a agenda se a escala do mês já tiver sido publicada
+      if (prepared.needsCalendarSync) {
         const createdRecord: PermutaRecord = {
           id: createdId,
           type: payload.type,
@@ -1378,7 +1390,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         };
         return await syncPermutaDaysToCalendar(
           createdRecord,
-          nextMonths,
+          prepared.nextMonths,
           'Permuta executada'
         );
       }
@@ -1425,7 +1437,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const reqLeg = item.requesterLegenda.trim().toUpperCase();
     const tgtLeg = item.targetLegenda.trim().toUpperCase();
 
-    const { nextMonths, needsCalendarSync } = await applySwapToMonths({
+    const prepared = prepareSwapOnMonths({
       type: item.type,
       requesterLegenda: reqLeg,
       requesterName: item.requesterName,
@@ -1438,6 +1450,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       toDay: item.toDay,
       toDate: item.toDate,
     });
+    const { nextMonths, needsCalendarSync } = prepared;
 
     const isTargetUser =
       effectiveUserLegenda !== '' && effectiveUserLegenda === tgtLeg;
@@ -1453,6 +1466,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       calendarSyncStatus: needsCalendarSync ? 'pending' : 'not_needed',
       calendarSyncNote: '',
     });
+
+    await commitSwapToMonths(prepared);
 
     const swapDesc =
       item.type === 'casada'
