@@ -241,6 +241,7 @@ export interface PermutaRecord {
   responseNote: string;
   calendarSyncStatus: PermutaCalendarSyncStatus;
   calendarSyncNote: string;
+  acknowledgedByLegendas?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }

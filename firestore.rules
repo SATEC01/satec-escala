@@ -268,6 +268,7 @@ service cloud.firestore {
           'reason', 'status',
           'respondedByUid', 'respondedByName', 'respondedByRole', 'responseNote',
           'calendarSyncStatus', 'calendarSyncNote',
+          'acknowledgedByLegendas',
           'createdAt', 'updatedAt'
         ])
         && data.type in ['casada', 'simples']
@@ -293,6 +294,17 @@ service cloud.firestore {
         && data.responseNote is string && data.responseNote.size() <= 500
         && data.calendarSyncStatus in ['not_needed', 'pending', 'synced', 'failed']
         && data.calendarSyncNote is string && data.calendarSyncNote.size() <= 300
+        && (
+          !('acknowledgedByLegendas' in data) ||
+          (
+            data.acknowledgedByLegendas is list
+            && data.acknowledgedByLegendas.size() <= 4
+            && (
+              data.acknowledgedByLegendas.size() == 0 ||
+              (data.acknowledgedByLegendas[0] is string && data.acknowledgedByLegendas[0].size() >= 1 && data.acknowledgedByLegendas[0].size() <= 8)
+            )
+          )
+        )
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -618,6 +630,24 @@ service cloud.firestore {
             && existing().respondedByUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'calendarSyncStatus', 'calendarSyncNote', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().status == 'approved'
+            && exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
+            && (
+              existing().requesterLegenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda ||
+              existing().targetLegenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
+            )
+            && incoming().status == existing().status
+            && incoming().respondedByUid == existing().respondedByUid
+            && incoming().respondedByName == existing().respondedByName
+            && incoming().respondedByRole == existing().respondedByRole
+            && incoming().responseNote == existing().responseNote
+            && incoming().calendarSyncStatus == existing().calendarSyncStatus
+            && incoming().calendarSyncNote == existing().calendarSyncNote
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'acknowledgedByLegendas', 'updatedAt'
             ])
           )
         );

@@ -21,6 +21,7 @@ import {
   getWeekdayShortPt,
   isUnavailabilityActive,
 } from '../../lib/scheduleEngine';
+import { PermutaImpactStrip } from './PermutaImpactStrip';
 
 interface PermutasViewProps {
   months: MonthlySchedule[];
@@ -46,6 +47,7 @@ interface PermutasViewProps {
   onAcceptPermuta: (item: PermutaRecord) => Promise<string | null>;
   onRejectPermuta: (item: PermutaRecord) => Promise<void>;
   onCancelPermuta: (item: PermutaRecord) => Promise<void>;
+  onAcknowledgePermuta: (item: PermutaRecord) => Promise<void>;
   onSyncPermutaCalendar: (item: PermutaRecord) => Promise<string | null>;
 }
 
@@ -113,6 +115,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
   onAcceptPermuta,
   onRejectPermuta,
   onCancelPermuta,
+  onAcknowledgePermuta,
   onSyncPermutaCalendar,
 }) => {
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
@@ -252,11 +255,23 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
 
   // Substituto options:
   // - Troca casada: only supervisors (other than requester) who have upcoming shifts
+  //   in the SAME MONTH as the chosen "Sair de" date (and on a different date)
   // - Troca simples: active duty supervisors (other than requester)
   const substituteOptions = useMemo(() => {
     if (swapType === 'casada') {
-      return scheduledSupervisors.filter(
-        (s) => s.legenda !== effectiveRequesterLeg
+      if (!selectedFromShift) return [];
+      const legsInSameMonth = new Set<string>();
+      for (const s of allUpcomingShifts) {
+        if (
+          s.monthKey === selectedFromShift.monthKey &&
+          s.legenda !== effectiveRequesterLeg &&
+          s.isoDate !== selectedFromShift.isoDate
+        ) {
+          legsInSameMonth.add(s.legenda);
+        }
+      }
+      return scheduledSupervisors.filter((s) =>
+        legsInSameMonth.has(s.legenda)
       );
     }
     return activeDutySupervisors
@@ -268,6 +283,8 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
       }));
   }, [
     swapType,
+    selectedFromShift,
+    allUpcomingShifts,
     scheduledSupervisors,
     activeDutySupervisors,
     effectiveRequesterLeg,
@@ -279,13 +296,16 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     ? targetLeg
     : '';
 
-  // For troca casada: days where the chosen substitute is scheduled (different from fromDate)
+  // For troca casada: days where the chosen substitute is scheduled in the SAME MONTH
   const targetShifts = useMemo(() => {
-    if (swapType !== 'casada' || !effectiveTargetLeg) return [];
+    if (swapType !== 'casada' || !effectiveTargetLeg || !selectedFromShift) {
+      return [];
+    }
     return allUpcomingShifts.filter(
       (s) =>
         s.legenda === effectiveTargetLeg &&
-        (!selectedFromShift || s.isoDate !== selectedFromShift.isoDate)
+        s.monthKey === selectedFromShift.monthKey &&
+        s.isoDate !== selectedFromShift.isoDate
     );
   }, [swapType, effectiveTargetLeg, allUpcomingShifts, selectedFromShift]);
 
@@ -396,7 +416,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
       return;
     }
     if (!selectedFromShift) {
-      setFormError('Selecione o dia que quer sair.');
+      setFormError('Selecione o dia em "Sair de".');
       return;
     }
     if (!effectiveTargetLeg) {
@@ -411,6 +431,10 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     if (swapType === 'casada') {
       if (!selectedToShift) {
         setFormError('Selecione o dia do substituto para a troca casada.');
+        return;
+      }
+      if (selectedToShift.monthKey !== selectedFromShift.monthKey) {
+        setFormError('A troca casada só pode ser feita dentro do mesmo mês.');
         return;
       }
       if (selectedToShift.isoDate === selectedFromShift.isoDate) {
@@ -457,7 +481,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
 
   const handleAction = async (
     item: PermutaRecord,
-    action: 'accept' | 'reject' | 'cancel' | 'sync'
+    action: 'accept' | 'reject' | 'cancel' | 'sync' | 'ack'
   ) => {
     setBusyId(item.id);
     setActionNotice(null);
@@ -479,6 +503,12 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         setActionNotice({
           type: 'success',
           text: 'Solicitação de permuta cancelada.',
+        });
+      } else if (action === 'ack') {
+        await onAcknowledgePermuta(item);
+        setActionNotice({
+          type: 'success',
+          text: 'Ciência registrada com sucesso.',
         });
       } else if (action === 'sync') {
         const msg = await onSyncPermutaCalendar(item);
@@ -632,18 +662,28 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                   )}
                 </div>
 
-                {/* Dia que quer sair */}
+                {/* Sair de */}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">
-                    Dia que quer sair
+                    Sair de
                   </label>
                   <select
                     value={fromShiftKey}
                     onChange={(e) => {
-                      setFromShiftKey(e.target.value);
+                      const nextKey = e.target.value;
+                      const nextShift =
+                        requesterShifts.find((s) => s.key === nextKey) || null;
+                      setFromShiftKey(nextKey);
                       if (
+                        swapType === 'casada' &&
+                        (!nextShift ||
+                          !selectedFromShift ||
+                          nextShift.monthKey !== selectedFromShift.monthKey)
+                      ) {
+                        setToShiftKey('');
+                      } else if (
                         selectedToShift &&
-                        e.target.value.startsWith(selectedToShift.isoDate)
+                        nextKey.startsWith(selectedToShift.isoDate)
                       ) {
                         setToShiftKey('');
                       }
@@ -675,12 +715,17 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                       setTargetLeg(e.target.value);
                       setToShiftKey('');
                     }}
+                    disabled={swapType === 'casada' && !selectedFromShift}
                     required
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-800"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-400"
                   >
                     <option value="">
-                      {substituteOptions.length === 0
-                        ? 'Nenhum disponível'
+                      {swapType === 'casada' && !selectedFromShift
+                        ? 'Escolha "Sair de" primeiro...'
+                        : substituteOptions.length === 0
+                        ? swapType === 'casada'
+                          ? 'Nenhum disponível neste mês'
+                          : 'Nenhum disponível'
                         : 'Selecione o substituto...'}
                     </option>
                     {substituteOptions.map((o) => (
@@ -700,15 +745,17 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                     <select
                       value={toShiftKey}
                       onChange={(e) => setToShiftKey(e.target.value)}
-                      disabled={!effectiveTargetLeg}
+                      disabled={!selectedFromShift || !effectiveTargetLeg}
                       required
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-800 font-mono disabled:bg-slate-50 disabled:text-slate-400"
                     >
                       <option value="">
-                        {!effectiveTargetLeg
+                        {!selectedFromShift
+                          ? 'Escolha "Sair de"...'
+                          : !effectiveTargetLeg
                           ? 'Escolha o substituto...'
                           : targetShifts.length === 0
-                          ? 'Sem serviços disponíveis'
+                          ? 'Sem serviços neste mês'
                           : 'Selecione o dia...'}
                       </option>
                       {targetShifts.map((s) => (
@@ -723,7 +770,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
 
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
-                  Observação (opcional)
+                  Observação
                 </label>
                 <input
                   type="text"
@@ -875,6 +922,15 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                 item.respondedByRole === 'admin' &&
                 item.respondedByUid === item.requesterUid;
 
+              const ackLegs = item.acknowledgedByLegendas || [];
+              const needsMyCiente =
+                item.status === 'approved' &&
+                item.respondedByRole === 'admin' &&
+                myLeg !== '' &&
+                (item.requesterLegenda === myLeg ||
+                  item.targetLegenda === myLeg) &&
+                !ackLegs.includes(myLeg);
+
               const statusLabel =
                 item.status === 'pending'
                   ? 'Pendente'
@@ -906,101 +962,108 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
               return (
                 <div
                   key={item.id}
-                  className={`px-5 py-3.5 transition-colors flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                  className={`px-5 py-3.5 transition-colors space-y-2 ${
                     idx % 2 === 1
                       ? 'bg-slate-50/85 hover:bg-slate-100/70'
                       : 'bg-white hover:bg-slate-50/60'
                   }`}
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
-                      <span className="font-mono text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                        {item.type === 'casada' ? 'Casada' : 'Simples'}
-                      </span>
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+                        <span className="font-mono text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          {item.type === 'casada' ? 'Casada' : 'Simples'}
+                        </span>
 
-                      {item.type === 'casada' ? (
-                        <span className="font-medium text-slate-900">
-                          <strong>{reqLabel}</strong>{' '}
-                          <span className="font-mono text-slate-600 tabular-nums">
-                            ({formatDateShortBr(item.fromDate)})
-                          </span>{' '}
-                          <ArrowLeftRight
-                            className="w-3.5 h-3.5 inline text-teal-700 mx-0.5"
-                            aria-hidden="true"
-                          />{' '}
-                          <strong>{tgtLabel}</strong>{' '}
-                          <span className="font-mono text-slate-600 tabular-nums">
-                            ({formatDateShortBr(item.toDate)})
+                        {item.type === 'casada' ? (
+                          <span className="font-medium text-slate-900">
+                            <strong>{reqLabel}</strong>{' '}
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              ({formatDateShortBr(item.fromDate)})
+                            </span>{' '}
+                            <ArrowLeftRight
+                              className="w-3.5 h-3.5 inline text-teal-700 mx-0.5"
+                              aria-hidden="true"
+                            />{' '}
+                            <strong>{tgtLabel}</strong>{' '}
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              ({formatDateShortBr(item.toDate)})
+                            </span>
                           </span>
-                        </span>
-                      ) : (
-                        <span className="font-medium text-slate-900">
-                          <strong>{reqLabel}</strong>{' '}
-                          <span className="font-mono text-slate-600 tabular-nums">
-                            ({formatDateShortBr(item.fromDate)})
-                          </span>{' '}
-                          <ArrowRight
-                            className="w-3.5 h-3.5 inline text-teal-700 mx-0.5"
-                            aria-hidden="true"
-                          />{' '}
-                          <strong>{tgtLabel}</strong>
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
-                      {item.reason && (
-                        <span className="text-slate-600">{item.reason}</span>
-                      )}
-                      {item.respondedByName && item.status !== 'pending' && (
-                        <span>
-                          {item.reason ? '· ' : ''}
-                          {item.status === 'approved'
-                            ? isDirectAdminExec
-                              ? 'Executada'
-                              : 'Aceita'
-                            : item.status === 'rejected'
-                            ? 'Recusada'
-                            : 'Cancelada'}{' '}
-                          por{' '}
-                          <strong className="font-medium text-slate-700">
-                            {item.respondedByName}
-                          </strong>
-                          {item.respondedByRole === 'admin'
-                            ? ' (Escalante/Admin)'
-                            : ''}
-                        </span>
-                      )}
-                      {item.status === 'approved' &&
-                        item.calendarSyncStatus === 'synced' && (
-                          <span className="text-emerald-700 font-medium">
-                            · Agenda atualizada
+                        ) : (
+                          <span className="font-medium text-slate-900">
+                            <strong>{reqLabel}</strong>{' '}
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              ({formatDateShortBr(item.fromDate)})
+                            </span>{' '}
+                            <ArrowRight
+                              className="w-3.5 h-3.5 inline text-teal-700 mx-0.5"
+                              aria-hidden="true"
+                            />{' '}
+                            <strong>{tgtLabel}</strong>
                           </span>
                         )}
-                      {item.status === 'approved' &&
-                        (item.calendarSyncStatus === 'pending' ||
-                          item.calendarSyncStatus === 'failed') && (
-                          <span className="text-amber-700 font-medium">
-                            · Agenda pendente
-                            {item.calendarSyncNote
-                              ? ` (${item.calendarSyncNote})`
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                        {item.reason && (
+                          <span className="text-slate-600">{item.reason}</span>
+                        )}
+                        {item.respondedByName && item.status !== 'pending' && (
+                          <span>
+                            {item.reason ? '· ' : ''}
+                            {item.status === 'approved'
+                              ? isDirectAdminExec
+                                ? 'Executada'
+                                : 'Aceita'
+                              : item.status === 'rejected'
+                              ? 'Recusada'
+                              : 'Cancelada'}{' '}
+                            por{' '}
+                            <strong className="font-medium text-slate-700">
+                              {item.respondedByName}
+                            </strong>
+                            {item.respondedByRole === 'admin'
+                              ? ' (Escalante/Admin)'
                               : ''}
                           </span>
                         )}
+                        {item.status === 'approved' &&
+                          item.respondedByRole === 'admin' &&
+                          ackLegs.length > 0 && (
+                            <span className="text-teal-700 font-medium">
+                              · Ciente: {ackLegs.join(', ')}
+                            </span>
+                          )}
+                        {item.status === 'approved' &&
+                          item.calendarSyncStatus === 'synced' && (
+                            <span className="text-emerald-700 font-medium">
+                              · Agenda atualizada
+                            </span>
+                          )}
+                        {item.status === 'approved' &&
+                          (item.calendarSyncStatus === 'pending' ||
+                            item.calendarSyncStatus === 'failed') && (
+                            <span className="text-amber-700 font-medium">
+                              · Agenda pendente
+                              {item.calendarSyncNote
+                                ? ` (${item.calendarSyncNote})`
+                                : ''}
+                            </span>
+                          )}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <span className={`text-xs font-semibold mr-1 ${statusClass}`}>
-                      {statusLabel}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <span className={`text-xs font-semibold mr-1 ${statusClass}`}>
+                        {statusLabel}
+                      </span>
 
-                    {canAcceptOrReject && (
-                      <>
+                      {needsMyCiente && (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleAction(item, 'accept')}
+                          onClick={() => handleAction(item, 'ack')}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                         >
                           {isBusy ? (
@@ -1008,52 +1071,88 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                           ) : (
                             <Check className="w-3.5 h-3.5" />
                           )}
-                          <span>Aceitar</span>
+                          <span>Ciente</span>
                         </button>
+                      )}
+
+                      {canAcceptOrReject && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleAction(item, 'accept')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                            <span>Aceitar</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleAction(item, 'reject')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Recusar</span>
+                          </button>
+                        </>
+                      )}
+
+                      {canCancel && !canAcceptOrReject && (
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleAction(item, 'reject')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                          onClick={() => handleAction(item, 'cancel')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                         >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Recusar</span>
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <X className="w-3.5 h-3.5" />
+                          )}
+                          <span>Cancelar</span>
                         </button>
-                      </>
-                    )}
+                      )}
 
-                    {canCancel && !canAcceptOrReject && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleAction(item, 'cancel')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {isBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <X className="w-3.5 h-3.5" />
-                        )}
-                        <span>Cancelar</span>
-                      </button>
-                    )}
-
-                    {needsCalendarAction && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleAction(item, 'sync')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {isBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Calendar className="w-3.5 h-3.5" />
-                        )}
-                        <span>Atualizar Agenda</span>
-                      </button>
-                    )}
+                      {needsCalendarAction && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleAction(item, 'sync')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Calendar className="w-3.5 h-3.5" />
+                          )}
+                          <span>Atualizar Agenda</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {item.status === 'pending' && isTarget && myLeg && (
+                    <PermutaImpactStrip
+                      permuta={item}
+                      viewerLegenda={myLeg}
+                      months={months}
+                      mode="preview"
+                    />
+                  )}
+
+                  {needsMyCiente && myLeg && (
+                    <PermutaImpactStrip
+                      permuta={item}
+                      viewerLegenda={myLeg}
+                      months={months}
+                      mode="applied"
+                    />
+                  )}
                 </div>
               );
             })}

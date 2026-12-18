@@ -28,13 +28,11 @@ jobs:
       - name: Install notification dependencies
         run: |
           echo '{"private":true,"type":"module"}' > scripts/package.json
-          npm --prefix scripts install --no-audit --no-fund firebase-admin nodemailer
+          npm --prefix scripts install --no-audit --no-fund firebase-admin
 
       - name: Run permutas notification check
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
           NOTIFY_MODE: permutas
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: node scripts/send-notifications.mjs

@@ -13,15 +13,6 @@ const BRAZIL_TZ = 'America/Sao_Paulo';
 const DRY_RUN = String(process.env.DRY_RUN || '').toLowerCase() === 'true';
 const TARGET_DATE_ENV = (process.env.TARGET_DATE || '').trim();
 const MODE = (process.env.NOTIFY_MODE || 'all').trim().toLowerCase(); // 'all' | 'permutas'
-const APP_PUBLIC_URL =
-  (process.env.APP_PUBLIC_URL || 'https://gen-lang-client-0816919895.web.app').replace(
-    /\/+$/,
-    ''
-  );
-
-const SMTP_USER = (process.env.SMTP_USER || '').trim();
-const SMTP_PASS = (process.env.SMTP_PASS || '').trim();
-const SMTP_FROM = (process.env.SMTP_FROM || SMTP_USER).trim();
 
 const STALE_TOKEN_ERROR_CODES = new Set([
   'messaging/registration-token-not-registered',
@@ -79,52 +70,6 @@ function formatBrShort(isoDate) {
 function formatBrFull(isoDate) {
   const [y, m, d] = isoDate.split('-');
   return `${d}/${m}/${y}`;
-}
-
-async function createMailTransporter() {
-  if (!SMTP_USER || !SMTP_PASS) return null;
-  try {
-    const mod = await import('nodemailer');
-    const nodemailer = mod.default || mod;
-    return nodemailer.createTransport({
-      host: process.env.SMTP_HOST || 'smtp.gmail.com',
-      port: Number(process.env.SMTP_PORT || 465),
-      secure: Number(process.env.SMTP_PORT || 465) === 465,
-      auth: {
-        user: SMTP_USER,
-        pass: SMTP_PASS,
-      },
-    });
-  } catch (err) {
-    console.warn(
-      'Nodemailer indisponível; envios de e-mail serão ignorados:',
-      err?.message || err
-    );
-    return null;
-  }
-}
-
-async function sendEmailIfConfigured(transporter, { to, subject, text }) {
-  if (!transporter || !to) return false;
-  if (DRY_RUN) {
-    console.log(`[DRY-RUN] Enviaria e-mail para ${to}: "${subject}"`);
-    return true;
-  }
-  try {
-    await transporter.sendMail({
-      from: `Escala TIOP BSB <${SMTP_FROM}>`,
-      to,
-      subject,
-      text,
-    });
-    return true;
-  } catch (err) {
-    console.warn(
-      `Falha ao enviar e-mail para ${to}:`,
-      err?.message || 'erro desconhecido'
-    );
-    return false;
-  }
 }
 
 async function sendToTokens({
@@ -232,7 +177,6 @@ async function main() {
       ? getFirestore(app)
       : getFirestore(app, databaseId);
   const messaging = getMessaging(app);
-  const mailTransporter = await createMailTransporter();
 
   const todayIso = getTodayIsoInBrazil();
   const tomorrowIso = addDaysIso(todayIso, 1);
@@ -240,9 +184,9 @@ async function main() {
   const tomorrowDay = Number(tomorrowIso.slice(8, 10));
 
   console.log(
-    `Escala TIOP — Rotina de notificações (${MODE}) | Hoje (BRT): ${todayIso} | E-mail SMTP: ${
-      mailTransporter ? 'ATIVO' : 'NÃO CONFIGURADO'
-    } | Modo: ${DRY_RUN ? 'DRY-RUN' : 'PRODUÇÃO'}`
+    `Escala TIOP — Rotina de notificações (${MODE}) | Hoje (BRT): ${todayIso} | Modo: ${
+      DRY_RUN ? 'DRY-RUN' : 'PRODUÇÃO'
+    }`
   );
 
   const [tokensSnap, teamSnap, rosterSnap, rosterPrivSnap, permutasSnap] =
@@ -254,9 +198,8 @@ async function main() {
       db.collection('permutas').orderBy('createdAt', 'desc').limit(100).get(),
     ]);
 
-  // Build email <-> legenda maps
+  // Build email -> legenda map
   const emailToLegenda = new Map();
-  const legendaToEmail = new Map();
 
   for (const d of teamSnap.docs) {
     const data = d.data();
@@ -268,7 +211,6 @@ async function main() {
       .toUpperCase();
     if (emailLower && leg) {
       emailToLegenda.set(emailLower, leg);
-      if (!legendaToEmail.has(leg)) legendaToEmail.set(leg, emailLower);
     }
   }
 
@@ -284,9 +226,8 @@ async function main() {
       .trim()
       .toLowerCase();
     const leg = rosterLegById.get(d.id);
-    if (emailLower && leg) {
-      if (!emailToLegenda.has(emailLower)) emailToLegenda.set(emailLower, leg);
-      if (!legendaToEmail.has(leg)) legendaToEmail.set(leg, emailLower);
+    if (emailLower && leg && !emailToLegenda.has(emailLower)) {
+      emailToLegenda.set(emailLower, leg);
     }
   }
 
@@ -328,7 +269,6 @@ async function main() {
   let dutySentTotal = 0;
   let unavailSentTotal = 0;
   let permutaSentTotal = 0;
-  let emailSentTotal = 0;
 
   // ---------------------------------------------------------------------------
   // REGRAS DIÁRIAS (somente quando MODE === 'all')
@@ -464,232 +404,160 @@ async function main() {
   }
 
   // ---------------------------------------------------------------------------
-  // REGRA 3 & 4: Notificações de Permutas (Push + E-mail SMTP se configurado)
+  // REGRA 3 & 4: Notificações Push de Permutas
   // ---------------------------------------------------------------------------
-  for (const d of permutasSnap.docs) {
-    const data = d.data();
-    const status = String(data.status || '');
-    const type = data.type === 'simples' ? 'simples' : 'casada';
-    const reqLeg = String(data.requesterLegenda || '').trim().toUpperCase();
-    const tgtLeg = String(data.targetLegenda || '').trim().toUpperCase();
-    const reqName = String(data.requesterName || reqLeg).trim();
-    const tgtName = String(data.targetName || tgtLeg).trim();
-    const fromDate = String(data.fromDate || '').trim();
-    const toDate = String(data.toDate || '').trim();
-    const reason = String(data.reason || '').trim();
+  if (totalTokens > 0) {
+    for (const d of permutasSnap.docs) {
+      const data = d.data();
+      const status = String(data.status || '');
+      const type = data.type === 'simples' ? 'simples' : 'casada';
+      const reqLeg = String(data.requesterLegenda || '').trim().toUpperCase();
+      const tgtLeg = String(data.targetLegenda || '').trim().toUpperCase();
+      const reqName = String(data.requesterName || reqLeg).trim();
+      const tgtName = String(data.targetName || tgtLeg).trim();
+      const fromDate = String(data.fromDate || '').trim();
+      const toDate = String(data.toDate || '').trim();
 
-    if (!reqLeg || !tgtLeg || !fromDate) continue;
+      if (!reqLeg || !tgtLeg || !fromDate) continue;
 
-    // 3A: Nova permuta pendente -> avisar Supervisor B
-    if (status === 'pending') {
-      const dedupKey = `permuta_req_${d.id}`;
-      const alreadyLogged = await db
-        .collection('notification_log')
-        .doc(dedupKey)
-        .get();
-      if (alreadyLogged.exists && !DRY_RUN) continue;
-
-      const swapDetail =
-        type === 'casada' && toDate
-          ? `troca casada: sair do dia ${formatBrFull(
-              fromDate
-            )} e assumir o seu serviço de ${formatBrFull(toDate)}`
-          : `troca simples: passar para você o serviço do dia ${formatBrFull(
-              fromDate
-            )}`;
-
-      const title = 'Solicitação de permuta — Escala TIOP';
-      const body = `${reqName} solicitou ${swapDetail}. Abra o app para aceitar ou recusar.`;
-
-      const targets = tokensByLegenda.get(tgtLeg) || [];
-      const pushRes = await sendToTokens({
-        db,
-        messaging,
-        tokens: targets,
-        title,
-        body,
-        url: '/?tab=inicio',
-        tab: 'inicio',
-        tag: `permuta-req-${d.id}`,
-        dedupKey,
-        meta: {
-          type: 'permuta_request',
-          permutaId: d.id,
-          targetLegenda: tgtLeg,
-        },
-        skipDedupWrite: true,
-      });
-
-      const targetEmail =
-        String(data.targetEmail || '').trim().toLowerCase() ||
-        legendaToEmail.get(tgtLeg) ||
-        '';
-      const emailSent = await sendEmailIfConfigured(mailTransporter, {
-        to: targetEmail,
-        subject: title,
-        text: [
-          `Olá, ${tgtName}!`,
-          '',
-          `${reqName} solicitou uma ${swapDetail}.`,
-          reason ? `Observação: ${reason}` : '',
-          '',
-          `Acesse o Escala TIOP BSB para aceitar ou recusar:`,
-          `${APP_PUBLIC_URL}/?tab=inicio`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      });
-
-      permutaSentTotal += pushRes.sent;
-      if (emailSent) emailSentTotal++;
-
-      if (!DRY_RUN && (pushRes.sent > 0 || emailSent)) {
-        await db
+      // 3A: Nova permuta pendente -> avisar Supervisor B
+      if (status === 'pending') {
+        const dedupKey = `permuta_req_${d.id}`;
+        const alreadyLogged = await db
           .collection('notification_log')
           .doc(dedupKey)
-          .set({
-            dedupKey,
-            title,
-            type: 'permuta_request',
-            permutaId: d.id,
-            targetLegenda: tgtLeg,
-            sentCount: pushRes.sent,
-            emailSent,
-            sentAt: FieldValue.serverTimestamp(),
-          });
-      }
-    }
+          .get();
+        if (alreadyLogged.exists && !DRY_RUN) continue;
 
-    // 3B: Permuta executada pelo admin/escalante ou aceita/recusada
-    if (status === 'approved' || status === 'rejected') {
-      const responderRole = String(data.respondedByRole || '').trim();
-      const responderUid = String(data.respondedByUid || '').trim();
-      const requesterUid = String(data.requesterUid || '').trim();
-      const isDirectAdminExec =
-        status === 'approved' &&
-        responderRole === 'admin' &&
-        responderUid !== '' &&
-        responderUid === requesterUid;
+        const swapDetail =
+          type === 'casada' && toDate
+            ? `troca casada: sair do dia ${formatBrFull(
+                fromDate
+              )} e assumir o seu serviço de ${formatBrFull(toDate)}`
+            : `troca simples: passar para você o serviço do dia ${formatBrFull(
+                fromDate
+              )}`;
 
-      const dedupKey = isDirectAdminExec
-        ? `permuta_exec_${d.id}`
-        : `permuta_res_${d.id}`;
-      const alreadyLogged = await db
-        .collection('notification_log')
-        .doc(dedupKey)
-        .get();
-      if (alreadyLogged.exists && !DRY_RUN) continue;
+        const title = 'Solicitação de permuta — Escala TIOP';
+        const body = `${reqName} solicitou ${swapDetail}. Abra o app para aceitar ou recusar.`;
 
-      const responderName = String(data.respondedByName || tgtName).trim();
-      const accepted = status === 'approved';
-      const summary =
-        type === 'casada' && toDate
-          ? `${reqName} (${formatBrShort(fromDate)}) ⇄ ${tgtName} (${formatBrShort(
-              toDate
-            )})`
-          : `${reqName} (${formatBrShort(fromDate)}) → ${tgtName}`;
-
-      const title = isDirectAdminExec
-        ? 'Permuta executada — Escala TIOP'
-        : accepted
-          ? 'Permuta aceita — Escala TIOP'
-          : 'Permuta recusada — Escala TIOP';
-
-      const body = isDirectAdminExec
-        ? `${responderName} executou uma permuta ${type} (${summary}). A escala já foi atualizada.`
-        : accepted
-          ? `${responderName} aceitou a permuta (${summary}). A escala já foi atualizada.`
-          : `${responderName} recusou a solicitação de permuta (${summary}).`;
-
-      const requesterEmail =
-        String(data.requesterEmail || '').trim().toLowerCase() ||
-        legendaToEmail.get(reqLeg) ||
-        '';
-      const targetEmail =
-        String(data.targetEmail || '').trim().toLowerCase() ||
-        legendaToEmail.get(tgtLeg) ||
-        '';
-
-      // Quando o admin executa diretamente ou aceita em nome dos envolvidos,
-      // ambos os supervisores (A e B) são alertados.
-      const notifyBoth =
-        isDirectAdminExec || (accepted && responderRole === 'admin');
-      const recipients = [
-        { legenda: reqLeg, name: reqName, email: requesterEmail },
-        ...(notifyBoth && tgtLeg !== reqLeg
-          ? [{ legenda: tgtLeg, name: tgtName, email: targetEmail }]
-          : []),
-      ];
-
-      let totalPushForRecord = 0;
-      let anyEmailSent = false;
-
-      for (const rec of recipients) {
-        const targets = tokensByLegenda.get(rec.legenda) || [];
+        const targets = tokensByLegenda.get(tgtLeg) || [];
         const pushRes = await sendToTokens({
           db,
           messaging,
           tokens: targets,
           title,
           body,
-          url: '/?tab=permutas',
-          tab: 'permutas',
-          tag: `${isDirectAdminExec ? 'permuta-exec' : 'permuta-res'}-${d.id}-${rec.legenda}`,
+          url: '/?tab=inicio',
+          tab: 'inicio',
+          tag: `permuta-req-${d.id}`,
           dedupKey,
           meta: {
-            type: isDirectAdminExec ? 'permuta_executed' : 'permuta_response',
+            type: 'permuta_request',
             permutaId: d.id,
-            legenda: rec.legenda,
+            targetLegenda: tgtLeg,
           },
-          skipDedupWrite: true,
         });
 
-        const emailSent = await sendEmailIfConfigured(mailTransporter, {
-          to: rec.email,
-          subject: title,
-          text: [
-            `Olá, ${rec.name}!`,
-            '',
-            body,
-            reason ? `Observação: ${reason}` : '',
-            '',
-            `Confira em:`,
-            `${APP_PUBLIC_URL}/?tab=permutas`,
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        });
-
-        totalPushForRecord += pushRes.sent;
         permutaSentTotal += pushRes.sent;
-        if (emailSent) {
-          emailSentTotal++;
-          anyEmailSent = true;
-        }
       }
 
-      if (!DRY_RUN && (totalPushForRecord > 0 || anyEmailSent)) {
-        await db
+      // 3B: Permuta executada pelo admin/escalante ou aceita/recusada
+      if (status === 'approved' || status === 'rejected') {
+        const responderRole = String(data.respondedByRole || '').trim();
+        const responderUid = String(data.respondedByUid || '').trim();
+        const requesterUid = String(data.requesterUid || '').trim();
+        const isDirectAdminExec =
+          status === 'approved' &&
+          responderRole === 'admin' &&
+          responderUid !== '' &&
+          responderUid === requesterUid;
+
+        const dedupKey = isDirectAdminExec
+          ? `permuta_exec_${d.id}`
+          : `permuta_res_${d.id}`;
+        const alreadyLogged = await db
           .collection('notification_log')
           .doc(dedupKey)
-          .set({
-            dedupKey,
+          .get();
+        if (alreadyLogged.exists && !DRY_RUN) continue;
+
+        const responderName = String(data.respondedByName || tgtName).trim();
+        const accepted = status === 'approved';
+        const summary =
+          type === 'casada' && toDate
+            ? `${reqName} (${formatBrShort(fromDate)}) ⇄ ${tgtName} (${formatBrShort(
+                toDate
+              )})`
+            : `${reqName} (${formatBrShort(fromDate)}) → ${tgtName}`;
+
+        const title = isDirectAdminExec
+          ? 'Permuta executada — Escala TIOP'
+          : accepted
+            ? 'Permuta aceita — Escala TIOP'
+            : 'Permuta recusada — Escala TIOP';
+
+        const body = isDirectAdminExec
+          ? `${responderName} executou uma permuta ${type} (${summary}). A escala já foi atualizada.`
+          : accepted
+            ? `${responderName} aceitou a permuta (${summary}). A escala já foi atualizada.`
+            : `${responderName} recusou a solicitação de permuta (${summary}).`;
+
+        // Quando o admin executa diretamente ou aceita em nome dos envolvidos,
+        // ambos os supervisores (A e B) são alertados.
+        const notifyBoth =
+          isDirectAdminExec || (accepted && responderRole === 'admin');
+        const recipientLegendas =
+          notifyBoth && tgtLeg !== reqLeg ? [reqLeg, tgtLeg] : [reqLeg];
+
+        let totalPushForRecord = 0;
+
+        for (const recLeg of recipientLegendas) {
+          const targets = tokensByLegenda.get(recLeg) || [];
+          const pushRes = await sendToTokens({
+            db,
+            messaging,
+            tokens: targets,
             title,
-            type: isDirectAdminExec ? 'permuta_executed' : 'permuta_response',
-            permutaId: d.id,
-            requesterLegenda: reqLeg,
-            targetLegenda: tgtLeg,
-            notifiedBoth: notifyBoth,
-            sentCount: totalPushForRecord,
-            emailSent: anyEmailSent,
-            sentAt: FieldValue.serverTimestamp(),
+            body,
+            url: '/?tab=permutas',
+            tab: 'permutas',
+            tag: `${isDirectAdminExec ? 'permuta-exec' : 'permuta-res'}-${d.id}-${recLeg}`,
+            dedupKey,
+            meta: {
+              type: isDirectAdminExec ? 'permuta_executed' : 'permuta_response',
+              permutaId: d.id,
+              legenda: recLeg,
+            },
+            skipDedupWrite: true,
           });
+
+          totalPushForRecord += pushRes.sent;
+          permutaSentTotal += pushRes.sent;
+        }
+
+        if (!DRY_RUN && totalPushForRecord > 0) {
+          await db
+            .collection('notification_log')
+            .doc(dedupKey)
+            .set({
+              dedupKey,
+              title,
+              type: isDirectAdminExec ? 'permuta_executed' : 'permuta_response',
+              permutaId: d.id,
+              requesterLegenda: reqLeg,
+              targetLegenda: tgtLeg,
+              notifiedBoth: notifyBoth,
+              sentCount: totalPushForRecord,
+              sentAt: FieldValue.serverTimestamp(),
+            });
+        }
       }
     }
   }
 
   console.log(
-    `Concluído! Serviço: ${dutySentTotal} | Indisponibilidade: ${unavailSentTotal} | Permutas (push): ${permutaSentTotal} | E-mails: ${emailSentTotal}.`
+    `Concluído! Serviço: ${dutySentTotal} | Indisponibilidade: ${unavailSentTotal} | Permutas: ${permutaSentTotal}.`
   );
 }
 

@@ -25,6 +25,7 @@ import {
   isUnavailabilityActive,
   isWeekendDay,
 } from '../../lib/scheduleEngine';
+import { PermutaImpactStrip } from './PermutaImpactStrip';
 
 interface SupervisorHomeViewProps {
   member: RosterFull | null;
@@ -42,6 +43,7 @@ interface SupervisorHomeViewProps {
   onConfirmUnavailability: (item: UnavailabilityRecord) => Promise<void>;
   onAcceptPermuta: (item: PermutaRecord) => Promise<string | null>;
   onRejectPermuta: (item: PermutaRecord) => Promise<void>;
+  onAcknowledgePermuta: (item: PermutaRecord) => Promise<void>;
   onSyncPermutaCalendar: (item: PermutaRecord) => Promise<string | null>;
 }
 
@@ -133,6 +135,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   onConfirmUnavailability,
   onAcceptPermuta,
   onRejectPermuta,
+  onAcknowledgePermuta,
   onSyncPermutaCalendar,
 }) => {
   const [showPastShifts, setShowPastShifts] = useState(false);
@@ -293,9 +296,22 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
     });
   }, [permutas, leg, isAdmin, userUid]);
 
+  // Trocas já efetivadas pelo escalante/admin aguardando "Ciente" do envolvido
+  const pendingCientePermutas = useMemo(() => {
+    if (!leg) return [];
+    return permutas.filter((p) => {
+      if (p.status !== 'approved') return false;
+      if (p.respondedByRole !== 'admin') return false;
+      const involvesMe = p.requesterLegenda === leg || p.targetLegenda === leg;
+      if (!involvesMe) return false;
+      const acks = p.acknowledgedByLegendas || [];
+      return !acks.includes(leg);
+    });
+  }, [permutas, leg]);
+
   const handleHomePermutaAction = async (
     item: PermutaRecord,
-    action: 'accept' | 'reject' | 'sync'
+    action: 'accept' | 'reject' | 'sync' | 'ack'
   ) => {
     setPermutaBusyId(item.id);
     setPermutaNotice(null);
@@ -304,13 +320,19 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         const msg = await onAcceptPermuta(item);
         setPermutaNotice({
           type: msg && msg.includes('pendente') ? 'warning' : 'success',
-          text: msg || 'Permuta aceita e escala atualizada.',
+          text: msg || 'Permuta aceita! Escala e agenda atualizadas.',
         });
       } else if (action === 'reject') {
         await onRejectPermuta(item);
         setPermutaNotice({
           type: 'success',
           text: 'Solicitação de permuta recusada.',
+        });
+      } else if (action === 'ack') {
+        await onAcknowledgePermuta(item);
+        setPermutaNotice({
+          type: 'success',
+          text: 'Ciência registrada com sucesso.',
         });
       } else {
         const msg = await onSyncPermutaCalendar(item);
@@ -458,6 +480,115 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         )}
       </div>
 
+      {/* Avisos de permutas já efetivadas pelo escalante/admin (aguardando Ciente) */}
+      {pendingCientePermutas.length > 0 && (
+        <section className="rounded-xl border border-teal-300 bg-white overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-teal-100 bg-teal-50/70 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight
+                className="w-4 h-4 text-teal-700 shrink-0"
+                aria-hidden="true"
+              />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Permuta efetivada — aguardando ciência
+              </h2>
+              <span className="font-mono text-xs font-semibold text-teal-700 tabular-nums">
+                {pendingCientePermutas.length}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenPermutas}
+              className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Ver permutas</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="p-5 divide-y divide-slate-100">
+            {pendingCientePermutas.map((item) => {
+              const isBusy = permutaBusyId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="py-4 first:pt-0 last:pb-0 space-y-2.5"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                    <div className="min-w-0 space-y-1 text-xs">
+                      <p className="text-[11px] font-semibold text-teal-800">
+                        Troca já efetivada na escala por{' '}
+                        {item.respondedByName || 'Escalante/Admin'}
+                      </p>
+                      <div className="font-medium text-slate-900">
+                        <span className="font-mono text-[11px] uppercase text-slate-400 mr-2">
+                          {item.type === 'casada' ? 'Casada' : 'Simples'}
+                        </span>
+                        {item.type === 'casada' ? (
+                          <>
+                            <strong>
+                              {item.requesterName || item.requesterLegenda}
+                            </strong>{' '}
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              ({formatDateBr(item.fromDate)})
+                            </span>{' '}
+                            ⇄{' '}
+                            <strong>
+                              {item.targetName || item.targetLegenda}
+                            </strong>{' '}
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              ({formatDateBr(item.toDate)})
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <strong>
+                              {item.requesterName || item.requesterLegenda}
+                            </strong>{' '}
+                            <span className="font-mono text-slate-600 tabular-nums">
+                              ({formatDateBr(item.fromDate)})
+                            </span>{' '}
+                            →{' '}
+                            <strong>
+                              {item.targetName || item.targetLegenda}
+                            </strong>
+                          </>
+                        )}
+                      </div>
+                      {item.reason && (
+                        <p className="text-slate-500">{item.reason}</p>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleHomePermutaAction(item, 'ack')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>Ciente</span>
+                    </button>
+                  </div>
+
+                  <PermutaImpactStrip
+                    permuta={item}
+                    viewerLegenda={leg}
+                    months={months}
+                    mode="applied"
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* Permutas pendentes de resposta / agenda */}
       {(actionablePermutas.length > 0 || permutaNotice) && (
         <section className="rounded-xl border border-amber-200 bg-white overflow-hidden">
@@ -507,95 +638,124 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                 {actionablePermutas.map((item) => {
                   const isBusy = permutaBusyId === item.id;
                   const isCalendarSync = item.status === 'approved';
+                  const impactViewerLeg =
+                    leg && leg === item.targetLegenda
+                      ? leg
+                      : item.targetLegenda;
+                  const showSubjectName =
+                    Boolean(leg) && leg !== item.targetLegenda
+                      ? item.targetName || item.targetLegenda
+                      : undefined;
+
                   return (
                     <div
                       key={item.id}
-                      className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                      className="py-4 first:pt-0 last:pb-0 space-y-2"
                     >
-                      <div className="min-w-0 space-y-0.5 text-xs">
-                        <div className="font-medium text-slate-900">
-                          <span className="font-mono text-[11px] uppercase text-slate-400 mr-2">
-                            {item.type === 'casada' ? 'Casada' : 'Simples'}
-                          </span>
-                          {item.type === 'casada' ? (
-                            <>
-                              <strong>{item.requesterName || item.requesterLegenda}</strong>{' '}
-                              <span className="font-mono text-slate-600 tabular-nums">
-                                ({formatDateBr(item.fromDate)})
-                              </span>{' '}
-                              ⇄{' '}
-                              <strong>{item.targetName || item.targetLegenda}</strong>{' '}
-                              <span className="font-mono text-slate-600 tabular-nums">
-                                ({formatDateBr(item.toDate)})
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <strong>{item.requesterName || item.requesterLegenda}</strong>{' '}
-                              <span className="font-mono text-slate-600 tabular-nums">
-                                ({formatDateBr(item.fromDate)})
-                              </span>{' '}
-                              →{' '}
-                              <strong>{item.targetName || item.targetLegenda}</strong>
-                            </>
+                      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5 text-xs">
+                          <div className="font-medium text-slate-900">
+                            <span className="font-mono text-[11px] uppercase text-slate-400 mr-2">
+                              {item.type === 'casada' ? 'Casada' : 'Simples'}
+                            </span>
+                            {item.type === 'casada' ? (
+                              <>
+                                <strong>
+                                  {item.requesterName || item.requesterLegenda}
+                                </strong>{' '}
+                                <span className="font-mono text-slate-600 tabular-nums">
+                                  ({formatDateBr(item.fromDate)})
+                                </span>{' '}
+                                ⇄{' '}
+                                <strong>
+                                  {item.targetName || item.targetLegenda}
+                                </strong>{' '}
+                                <span className="font-mono text-slate-600 tabular-nums">
+                                  ({formatDateBr(item.toDate)})
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <strong>
+                                  {item.requesterName || item.requesterLegenda}
+                                </strong>{' '}
+                                <span className="font-mono text-slate-600 tabular-nums">
+                                  ({formatDateBr(item.fromDate)})
+                                </span>{' '}
+                                →{' '}
+                                <strong>
+                                  {item.targetName || item.targetLegenda}
+                                </strong>
+                              </>
+                            )}
+                          </div>
+                          {item.reason && (
+                            <p className="text-slate-500">{item.reason}</p>
+                          )}
+                          {isCalendarSync && (
+                            <p className="text-amber-700 font-medium">
+                              Escala atualizada — falta atualizar o Google Calendar.
+                            </p>
                           )}
                         </div>
-                        {item.reason && (
-                          <p className="text-slate-500">{item.reason}</p>
-                        )}
-                        {isCalendarSync && (
-                          <p className="text-amber-700 font-medium">
-                            Escala atualizada — falta atualizar o Google Calendar.
-                          </p>
-                        )}
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        {isCalendarSync ? (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleHomePermutaAction(item, 'sync')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer disabled:opacity-50"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Calendar className="w-3.5 h-3.5" />
-                            )}
-                            <span>Atualizar Agenda</span>
-                          </button>
-                        ) : (
-                          <>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isCalendarSync ? (
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() =>
-                                handleHomePermutaAction(item, 'accept')
-                              }
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                              onClick={() => handleHomePermutaAction(item, 'sync')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer disabled:opacity-50"
                             >
                               {isBusy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
-                                <Check className="w-3.5 h-3.5" />
+                                <Calendar className="w-3.5 h-3.5" />
                               )}
-                              <span>Aceitar</span>
+                              <span>Atualizar Agenda</span>
                             </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() =>
-                                handleHomePermutaAction(item, 'reject')
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer disabled:opacity-50"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                              <span>Recusar</span>
-                            </button>
-                          </>
-                        )}
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleHomePermutaAction(item, 'accept')
+                                }
+                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="w-3.5 h-3.5" />
+                                )}
+                                <span>Aceitar</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleHomePermutaAction(item, 'reject')
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer disabled:opacity-50"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>Recusar</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
+
+                      {!isCalendarSync && (
+                        <PermutaImpactStrip
+                          permuta={item}
+                          viewerLegenda={impactViewerLeg}
+                          months={months}
+                          mode="preview"
+                          subjectName={showSubjectName}
+                        />
+                      )}
                     </div>
                   );
                 })}

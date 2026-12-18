@@ -235,6 +235,7 @@
             "escala",
             "quantitativo",
             "indisponibilidade",
+            "permuta",
             "usuario",
             "parametros",
             "servico24h",
@@ -246,6 +247,91 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "userEmail", "userName", "category", "message", "createdAt"]
+    },
+    "Permuta": {
+      "title": "Permuta",
+      "description": "Shift swap request or admin-executed swap between two duty supervisors within the same month.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["casada", "simples"] },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterEmail": { "type": "string", "maxLength": 200 },
+        "requesterName": { "type": "string", "maxLength": 100 },
+        "requesterLegenda": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "fromMonthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
+        "fromDay": { "type": "number" },
+        "fromDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "targetLegenda": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "targetName": { "type": "string", "maxLength": 100 },
+        "targetEmail": { "type": "string", "maxLength": 200 },
+        "toMonthKey": { "type": "string", "maxLength": 7 },
+        "toDay": { "type": "number" },
+        "toDate": { "type": "string", "maxLength": 10 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "respondedByUid": { "type": "string", "maxLength": 128 },
+        "respondedByName": { "type": "string", "maxLength": 100 },
+        "respondedByRole": { "type": "string", "enum": ["target", "admin", ""] },
+        "responseNote": { "type": "string", "maxLength": 500 },
+        "calendarSyncStatus": { "type": "string", "enum": ["not_needed", "pending", "synced", "failed"] },
+        "calendarSyncNote": { "type": "string", "maxLength": 300 },
+        "acknowledgedByLegendas": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "type",
+        "requesterUid",
+        "requesterEmail",
+        "requesterName",
+        "requesterLegenda",
+        "fromMonthKey",
+        "fromDay",
+        "fromDate",
+        "targetLegenda",
+        "targetName",
+        "targetEmail",
+        "toMonthKey",
+        "toDay",
+        "toDate",
+        "reason",
+        "status",
+        "respondedByUid",
+        "respondedByName",
+        "respondedByRole",
+        "responseNote",
+        "calendarSyncStatus",
+        "calendarSyncNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PushToken": {
+      "title": "PushToken",
+      "description": "FCM browser push subscription token for an authorized team member.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "emailLower": { "type": "string", "maxLength": 200 },
+        "legenda": { "type": "string", "maxLength": 8 },
+        "userLabel": { "type": "string", "maxLength": 100 },
+        "token": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "platform": { "type": "string", "maxLength": 60 },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "emailLower",
+        "legenda",
+        "userLabel",
+        "token",
+        "platform",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -288,6 +374,14 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Audit trail of all record changes across the application."
+    },
+    "/permutas/{permutaId}": {
+      "schema": { "$ref": "#/entities/Permuta" },
+      "description": "Duty swap requests and executed swaps with acknowledgement tracking."
+    },
+    "/push_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/PushToken" },
+      "description": "Web Push FCM tokens per device."
     }
   }
 }

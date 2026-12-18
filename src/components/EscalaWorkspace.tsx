@@ -38,6 +38,7 @@ import { isBootstrapAdminEmail } from '../lib/auth';
 import { PWAInstallButton } from './PWAInstallButton';
 import { NotificationToggle } from './NotificationToggle';
 import {
+  acknowledgePermuta,
   applyPermutaToMonthDays,
   confirmUnavailabilitySituation,
   createPermuta,
@@ -466,6 +467,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         const requestedTab = new URLSearchParams(window.location.search).get(
           'tab'
         );
+        const isMasterBoot = isBootstrapAdminEmail(user.email);
         const allowedDeepLinks: SectionTab[] = [
           'inicio',
           'escala',
@@ -473,7 +475,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           'permutas',
           'servico24h',
           'crtec_agenda',
-          'imprimir',
+          ...(isMasterBoot ? (['imprimir'] as SectionTab[]) : []),
           'dados',
         ];
         if (
@@ -765,7 +767,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         'permutas',
         'servico24h',
         'crtec_agenda',
-        'imprimir',
+        ...(isBootstrapAdminEmail(user.email)
+          ? (['imprimir'] as SectionTab[])
+          : []),
         'dados',
       ];
       if (!validTabs.includes(tab as SectionTab)) return;
@@ -775,7 +779,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       }
       navigateToTab(tab as SectionTab);
     },
-    [navigateToTab]
+    [navigateToTab, user.email]
   );
 
   const logChange = useCallback(
@@ -1137,6 +1141,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     toDay: number;
     toDate: string;
   }) => {
+    if (params.type === 'casada' && params.fromMonthKey !== params.toMonthKey) {
+      throw new Error('A troca casada só pode ser feita dentro do mesmo mês.');
+    }
+
     const fromMonth = months.find((m) => m.monthKey === params.fromMonthKey);
     if (!fromMonth || fromMonth.status === 'archived') {
       throw new Error(
@@ -1252,6 +1260,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     toDate: string;
     reason: string;
   }): Promise<string | null> => {
+    if (payload.type === 'casada' && payload.fromMonthKey !== payload.toMonthKey) {
+      throw new Error('A troca casada só pode ser feita dentro do mesmo mês.');
+    }
+
     const isAdminExec = Boolean(roleInfo?.isAdmin);
     const reqLeg = isAdminExec
       ? payload.requesterLegenda.trim().toUpperCase()
@@ -1297,6 +1309,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         toDate: payload.toDate,
       });
 
+      const initialAckLegs =
+        effectiveUserLegenda &&
+        (effectiveUserLegenda === reqLeg || effectiveUserLegenda === tgtLeg)
+          ? [effectiveUserLegenda]
+          : [];
+
       const createdId = await createPermuta({
         type: payload.type,
         requesterUid: user.uid,
@@ -1318,6 +1336,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         respondedByName: currentUserLabel,
         respondedByRole: 'admin',
         calendarSyncStatus: needsCalendarSync ? 'pending' : 'not_needed',
+        acknowledgedByLegendas: initialAckLegs,
       });
 
       await logChange(
@@ -1491,6 +1510,25 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       }.`
     );
 
+    const refreshed = await fetchPermutas();
+    setPermutas(refreshed);
+  };
+
+  const handleAcknowledgePermuta = async (item: PermutaRecord) => {
+    const ackLeg = effectiveUserLegenda.trim().toUpperCase();
+    if (!ackLeg) {
+      throw new Error('Sua conta não possui legenda vinculada para registrar ciência.');
+    }
+    await acknowledgePermuta(item.id, ackLeg);
+    const swapDesc =
+      item.type === 'casada'
+        ? `permuta casada (${item.requesterLegenda} ${formatBrDate(
+            item.fromDate
+          )} ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)})`
+        : `permuta simples (${item.requesterLegenda} ${formatBrDate(
+            item.fromDate
+          )} → ${item.targetLegenda})`;
+    await logChange('permuta', `Registrou ciência da ${swapDesc}.`);
     const refreshed = await fetchPermutas();
     setPermutas(refreshed);
   };
@@ -1686,6 +1724,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
     if (
       p.status === 'approved' &&
+      p.respondedByRole === 'admin' &&
+      effectiveUserLegenda !== '' &&
+      (p.requesterLegenda === effectiveUserLegenda ||
+        p.targetLegenda === effectiveUserLegenda) &&
+      !(p.acknowledgedByLegendas || []).includes(effectiveUserLegenda)
+    ) {
+      return true;
+    }
+    if (
+      p.status === 'approved' &&
       (p.calendarSyncStatus === 'pending' || p.calendarSyncStatus === 'failed') &&
       (roleInfo.isAdmin || p.respondedByUid === user.uid)
     ) {
@@ -1694,12 +1742,15 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     return false;
   }).length;
 
+  const isMasterUser = isBootstrapAdminEmail(user.email);
+
   const navItems: Array<{
     id: SectionTab;
     label: string;
     icon: React.ReactNode;
     adminOnly?: boolean;
     superAdminOnly?: boolean;
+    masterOnly?: boolean;
     homeOnly?: boolean;
     badge?: number;
   }> = [
@@ -1743,8 +1794,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     },
     {
       id: 'imprimir',
-      label: 'Impressão / PDF',
+      label: 'Impressão',
       icon: <Printer className="w-4 h-4 shrink-0" />,
+      masterOnly: true,
     },
     {
       id: 'dados',
@@ -1763,6 +1815,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     (item) =>
       (!item.adminOnly || roleInfo.isAdmin) &&
       (!item.superAdminOnly || roleInfo.isSuperAdmin) &&
+      (!item.masterOnly || isMasterUser) &&
       (!item.homeOnly || hasHomeTab)
   );
 
@@ -1983,6 +2036,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onConfirmUnavailability={handleConfirmUnavailability}
               onAcceptPermuta={handleAcceptPermuta}
               onRejectPermuta={handleRejectPermuta}
+              onAcknowledgePermuta={handleAcknowledgePermuta}
               onSyncPermutaCalendar={handleSyncPermutaCalendar}
             />
           ) : activeTab === 'inicio' && roleInfo.isAdmin ? (
@@ -2008,6 +2062,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onConfirmUnavailability={handleConfirmUnavailability}
               onAcceptPermuta={handleAcceptPermuta}
               onRejectPermuta={handleRejectPermuta}
+              onAcknowledgePermuta={handleAcknowledgePermuta}
               onSyncPermutaCalendar={handleSyncPermutaCalendar}
             />
           ) : activeTab === 'permutas' ? (
@@ -2024,6 +2079,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onAcceptPermuta={handleAcceptPermuta}
               onRejectPermuta={handleRejectPermuta}
               onCancelPermuta={handleCancelPermuta}
+              onAcknowledgePermuta={handleAcknowledgePermuta}
               onSyncPermutaCalendar={handleSyncPermutaCalendar}
             />
           ) : activeTab === 'dados' ? (
@@ -2263,7 +2319,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 />
               )}
 
-              {activeTab === 'imprimir' && (
+              {activeTab === 'imprimir' && isMasterUser && (
                 <PrintView
                   schedule={currentSchedule}
                   roster={rosterPublic}

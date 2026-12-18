@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -1182,6 +1183,11 @@ function mapPermutaDoc(
     calendarSyncStatus:
       (data.calendarSyncStatus as PermutaCalendarSyncStatus) || 'not_needed',
     calendarSyncNote: String(data.calendarSyncNote || ''),
+    acknowledgedByLegendas: Array.isArray(data.acknowledgedByLegendas)
+      ? data.acknowledgedByLegendas
+          .map((v) => String(v || '').trim().toUpperCase())
+          .filter(Boolean)
+      : [],
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
   };
@@ -1231,10 +1237,18 @@ export async function createPermuta(payload: {
   respondedByName?: string;
   respondedByRole?: 'target' | 'admin' | '';
   calendarSyncStatus?: PermutaCalendarSyncStatus;
+  acknowledgedByLegendas?: string[];
 }): Promise<string> {
   const id = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `permutas/${id}`;
   const isApproved = payload.status === 'approved';
+  const ackList = Array.from(
+    new Set(
+      (payload.acknowledgedByLegendas || [])
+        .map((v) => v.trim().toUpperCase().slice(0, 8))
+        .filter(Boolean)
+    )
+  ).slice(0, 4);
   try {
     await setDoc(doc(db, 'permutas', id), {
       type: payload.type,
@@ -1265,6 +1279,7 @@ export async function createPermuta(payload: {
         ? payload.calendarSyncStatus || 'not_needed'
         : 'not_needed',
       calendarSyncNote: '',
+      acknowledgedByLegendas: ackList,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1306,6 +1321,23 @@ export async function updatePermutaRecord(
       payload.calendarSyncNote = updates.calendarSyncNote.trim().slice(0, 300);
 
     await updateDoc(doc(db, 'permutas', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function acknowledgePermuta(
+  id: string,
+  legenda: string
+): Promise<void> {
+  const cleanLeg = legenda.trim().toUpperCase().slice(0, 8);
+  if (!cleanLeg) return;
+  const path = `permutas/${id}`;
+  try {
+    await updateDoc(doc(db, 'permutas', id), {
+      acknowledgedByLegendas: arrayUnion(cleanLeg),
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
