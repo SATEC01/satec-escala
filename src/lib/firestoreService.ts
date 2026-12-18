@@ -1,5 +1,4 @@
 import {
-  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -1331,18 +1330,47 @@ export async function updatePermutaRecord(
 
 export async function acknowledgePermuta(
   id: string,
-  legenda: string
+  legenda: string,
+  existingAcks?: string[]
 ): Promise<void> {
   const cleanLeg = legenda.trim().toUpperCase().slice(0, 8);
   if (!cleanLeg) return;
   const path = `permutas/${id}`;
   try {
+    let baseList: string[] = [];
+    if (Array.isArray(existingAcks)) {
+      baseList = existingAcks;
+    } else {
+      const snap = await getDoc(doc(db, 'permutas', id));
+      if (snap.exists() && Array.isArray(snap.data().acknowledgedByLegendas)) {
+        baseList = snap.data().acknowledgedByLegendas.map((v: unknown) =>
+          String(v || '')
+        );
+      }
+    }
+    const nextAcks = Array.from(
+      new Set(
+        [...baseList, cleanLeg]
+          .map((v) => v.trim().toUpperCase().slice(0, 8))
+          .filter(Boolean)
+      )
+    ).slice(0, 4);
+
     await updateDoc(doc(db, 'permutas', id), {
-      acknowledgedByLegendas: arrayUnion(cleanLeg),
+      acknowledgedByLegendas: nextAcks,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePermutaRecord(id: string): Promise<void> {
+  const path = `permutas/${id}`;
+  try {
+    await deleteDoc(doc(db, 'permutas', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

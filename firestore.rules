@@ -30,37 +30,82 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function myTeamMemberPath() {
+      return /databases/$(database)/documents/team_members/$(request.auth.token.email.lower());
+    }
+
+    function isTeamMemberSuperAdminData(d) {
+      return d.active == true && d.get('admin', false) == true;
+    }
+
+    function isTeamMemberAdminData(d) {
+      return d.active == true && (d.role == 'admin' || d.get('admin', false) == true);
+    }
+
+    function isTeamMemberSuperAdmin() {
+      let path = myTeamMemberPath();
+      return exists(path) && isTeamMemberSuperAdminData(get(path).data);
+    }
+
+    function isTeamMemberAdmin() {
+      let path = myTeamMemberPath();
+      return exists(path) && isTeamMemberAdminData(get(path).data);
+    }
+
+    function isActiveTeamMember() {
+      let path = myTeamMemberPath();
+      return exists(path) && get(path).data.active == true;
+    }
+
     function isSuperAdmin() {
       return isEmailVerified() && (
         request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
-        (
-          exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())) &&
-          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.active == true &&
-          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.get('admin', false) == true
-        )
+        isTeamMemberSuperAdmin()
       );
     }
 
     function isAdmin() {
       return isEmailVerified() && (
-        isSuperAdmin() ||
+        request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (
-          exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())) &&
-          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.active == true &&
-          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.role == 'admin'
-        )
+        isTeamMemberAdmin()
       );
     }
 
     function isAuthorizedMember() {
       return isEmailVerified() && (
-        isAdmin() ||
-        (
-          exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())) &&
-          get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.active == true
-        )
+        request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
+        isActiveTeamMember() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isMemberLegendaInPermuta(d, docData) {
+      let leg = d.legenda.upper();
+      return leg != '' && (docData.requesterLegenda == leg || docData.targetLegenda == leg);
+    }
+
+    function isPermutaParty(docData) {
+      let email = request.auth.token.email.lower();
+      let path = myTeamMemberPath();
+      return (docData.requesterEmail != '' && docData.requesterEmail.lower() == email)
+        || (docData.targetEmail != '' && docData.targetEmail.lower() == email)
+        || (exists(path) && isMemberLegendaInPermuta(get(path).data, docData));
+    }
+
+    function isPermutaTarget(docData) {
+      let email = request.auth.token.email.lower();
+      let path = myTeamMemberPath();
+      return (docData.targetEmail != '' && docData.targetEmail.lower() == email)
+        || (exists(path) && docData.targetLegenda == get(path).data.legenda.upper());
+    }
+
+    function isPermutaRequester(docData) {
+      let email = request.auth.token.email.lower();
+      let path = myTeamMemberPath();
+      return docData.requesterUid == request.auth.uid
+        || (docData.requesterEmail != '' && docData.requesterEmail.lower() == email)
+        || (exists(path) && docData.requesterLegenda == get(path).data.legenda.upper());
     }
 
     function isValidAdminUser(data) {
@@ -600,17 +645,25 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          (
+            existing().status == 'approved'
+            && isPermutaParty(existing())
+            && incoming().status == existing().status
+            && incoming().respondedByUid == existing().respondedByUid
+            && incoming().respondedByName == existing().respondedByName
+            && incoming().respondedByRole == existing().respondedByRole
+            && incoming().responseNote == existing().responseNote
+            && incoming().calendarSyncStatus == existing().calendarSyncStatus
+            && incoming().calendarSyncNote == existing().calendarSyncNote
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'acknowledgedByLegendas', 'updatedAt'
+            ])
+          ) ||
           isAdmin() ||
           (
             existing().status == 'pending'
             && incoming().status == 'cancelled'
-            && (
-              existing().requesterUid == request.auth.uid ||
-              (
-                exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
-                && existing().requesterLegenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
-              )
-            )
+            && isPermutaRequester(existing())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'respondedByUid', 'respondedByName', 'respondedByRole', 'responseNote', 'updatedAt'
             ])
@@ -618,8 +671,7 @@ service cloud.firestore {
           (
             existing().status == 'pending'
             && incoming().status in ['approved', 'rejected']
-            && exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
-            && existing().targetLegenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
+            && isPermutaTarget(existing())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'respondedByUid', 'respondedByName', 'respondedByRole', 'responseNote',
               'calendarSyncStatus', 'calendarSyncNote', 'updatedAt'
@@ -630,24 +682,6 @@ service cloud.firestore {
             && existing().respondedByUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'calendarSyncStatus', 'calendarSyncNote', 'updatedAt'
-            ])
-          ) ||
-          (
-            existing().status == 'approved'
-            && exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
-            && (
-              existing().requesterLegenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda ||
-              existing().targetLegenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
-            )
-            && incoming().status == existing().status
-            && incoming().respondedByUid == existing().respondedByUid
-            && incoming().respondedByName == existing().respondedByName
-            && incoming().respondedByRole == existing().respondedByRole
-            && incoming().responseNote == existing().responseNote
-            && incoming().calendarSyncStatus == existing().calendarSyncStatus
-            && incoming().calendarSyncNote == existing().calendarSyncNote
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'acknowledgedByLegendas', 'updatedAt'
             ])
           )
         );

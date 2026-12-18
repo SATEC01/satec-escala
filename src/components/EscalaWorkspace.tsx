@@ -45,6 +45,7 @@ import {
   createUnavailability,
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_SERVICE_24H,
+  deletePermutaRecord,
   deleteRosterMemberFull,
   deleteUnavailability,
   fetchAdminsCollection,
@@ -1535,7 +1536,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     if (!ackLeg) {
       throw new Error('Sua conta não possui legenda vinculada para registrar ciência.');
     }
-    await acknowledgePermuta(item.id, ackLeg);
+    await acknowledgePermuta(item.id, ackLeg, item.acknowledgedByLegendas);
     const swapDesc =
       item.type === 'casada'
         ? `permuta casada (${item.requesterLegenda} ${formatBrDate(
@@ -1575,6 +1576,221 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
     const refreshed = await fetchPermutas();
     setPermutas(refreshed);
+  };
+
+  const handleUndoPermuta = async (
+    item: PermutaRecord
+  ): Promise<string | null> => {
+    if (!roleInfo?.isAdmin) {
+      throw new Error('Apenas escalantes/administradores podem desfazer permutas.');
+    }
+    if (item.status !== 'approved') {
+      throw new Error('Apenas permutas aceitas ou executadas podem ser desfeitas.');
+    }
+
+    const fromMonth = months.find((m) => m.monthKey === item.fromMonthKey);
+    if (!fromMonth || fromMonth.status === 'archived') {
+      throw new Error(
+        'Não é possível desfazer esta permuta porque a escala do mês não está disponível ou já foi arquivada.'
+      );
+    }
+
+    const toMonth =
+      item.type === 'casada'
+        ? months.find((m) => m.monthKey === item.toMonthKey)
+        : null;
+    if (item.type === 'casada' && (!toMonth || toMonth.status === 'archived')) {
+      throw new Error(
+        'Não é possível desfazer esta permuta porque a escala do dia de troca não está disponível ou já foi arquivada.'
+      );
+    }
+
+    const reqLeg = item.requesterLegenda.trim().toUpperCase();
+    const tgtLeg = item.targetLegenda.trim().toUpperCase();
+
+    // Na escala atual (pós-permuta), tgtLeg está em fromDay; na casada, reqLeg está em toDay
+    const fromRowOriginal = fromMonth.days.find((d) => d.day === item.fromDay);
+    if (!fromRowOriginal) {
+      throw new Error('Dia de saída não encontrado na escala.');
+    }
+    const tgtInFromT1 = fromRowOriginal.turno1.trim().toUpperCase() === tgtLeg;
+    const tgtInFromT2 = fromRowOriginal.turno2.trim().toUpperCase() === tgtLeg;
+    if (!tgtInFromT1 && !tgtInFromT2) {
+      throw new Error(
+        `Não foi possível desfazer automaticamente: ${
+          item.targetName || tgtLeg
+        } não está mais escalado em ${formatBrDate(item.fromDate)}.`
+      );
+    }
+
+    let reqInToT1 = false;
+    let reqInToT2 = false;
+    if (item.type === 'casada' && toMonth) {
+      const toRowOriginal = toMonth.days.find((d) => d.day === item.toDay);
+      if (!toRowOriginal) {
+        throw new Error('Dia de destino não encontrado na escala.');
+      }
+      reqInToT1 = toRowOriginal.turno1.trim().toUpperCase() === reqLeg;
+      reqInToT2 = toRowOriginal.turno2.trim().toUpperCase() === reqLeg;
+      if (!reqInToT1 && !reqInToT2) {
+        throw new Error(
+          `Não foi possível desfazer automaticamente: ${
+            item.requesterName || reqLeg
+          } não está mais escalado em ${formatBrDate(item.toDate)}.`
+        );
+      }
+    }
+
+    const updatedMonthsMap = new Map<string, MonthlySchedule>();
+    const getEditableDays = (monthObj: MonthlySchedule) => {
+      const existing = updatedMonthsMap.get(monthObj.monthKey);
+      if (existing) return existing;
+      const cloned: MonthlySchedule = {
+        ...monthObj,
+        days: monthObj.days.map((d) => ({ ...d })),
+        updatedBy: user.email || currentUserLabel,
+      };
+      updatedMonthsMap.set(monthObj.monthKey, cloned);
+      return cloned;
+    };
+
+    const editedFromMonth = getEditableDays(fromMonth);
+    const editedFromRow = editedFromMonth.days.find(
+      (d) => d.day === item.fromDay
+    )!;
+    if (tgtInFromT1) {
+      editedFromRow.turno1 = reqLeg;
+    } else if (tgtInFromT2) {
+      editedFromRow.turno2 = reqLeg;
+    }
+
+    if (item.type === 'casada' && toMonth) {
+      const editedToMonth = getEditableDays(toMonth);
+      const editedToRow = editedToMonth.days.find((d) => d.day === item.toDay)!;
+      if (reqInToT1) {
+        editedToRow.turno1 = tgtLeg;
+      } else if (reqInToT2) {
+        editedToRow.turno2 = tgtLeg;
+      }
+    }
+
+    const updatedList = Array.from(updatedMonthsMap.values());
+    const nextMonths = months.map(
+      (m) => updatedMonthsMap.get(m.monthKey) || m
+    );
+    const needsCalendarSync = updatedList.some((m) => m.status === 'published');
+
+    // 1. Exclui o registro da coleção de permutas primeiro
+    await deletePermutaRecord(item.id);
+
+    // 2. Reverte a tabela da escala
+    await commitSwapToMonths({ updatedList, nextMonths });
+
+    const swapDesc =
+      item.type === 'casada'
+        ? `permuta casada (${item.requesterName || reqLeg} [${reqLeg}] ${formatBrDate(
+            item.fromDate
+          )} ⇄ ${item.targetName || tgtLeg} [${tgtLeg}] ${formatBrDate(
+            item.toDate
+          )})`
+        : `permuta simples (${item.requesterName || reqLeg} [${reqLeg}] ${formatBrDate(
+            item.fromDate
+          )} → ${item.targetName || tgtLeg} [${tgtLeg}])`;
+
+    // 3. Registra tudo no log de auditoria
+    await logChange(
+      'permuta',
+      `Desfez ${swapDesc} [como Escalante/Admin], restaurou a escala original e excluiu o registro de permutas${
+        item.reason ? ` (motivo original: ${item.reason})` : ''
+      }.`
+    );
+
+    const refreshed = await fetchPermutas();
+    setPermutas(refreshed);
+
+    // 4. Só atualiza o Google Calendar se a escala do mês já estiver publicada
+    if (needsCalendarSync) {
+      const affectedDates: Array<{
+        monthKey: string;
+        day: number;
+        isoDate: string;
+      }> = [
+        {
+          monthKey: item.fromMonthKey,
+          day: item.fromDay,
+          isoDate: item.fromDate,
+        },
+      ];
+      if (item.type === 'casada' && item.toMonthKey && item.toDay > 0 && item.toDate) {
+        affectedDates.push({
+          monthKey: item.toMonthKey,
+          day: item.toDay,
+          isoDate: item.toDate,
+        });
+      }
+
+      const dayUpdates: Array<{
+        isoDate: string;
+        newEvent: ReturnType<typeof buildAgendaEvents>[number] | null;
+      }> = [];
+
+      for (const target of affectedDates) {
+        const monthObj = nextMonths.find((m) => m.monthKey === target.monthKey);
+        if (!monthObj || monthObj.status !== 'published') continue;
+        const monthEvents = buildAgendaEvents(monthObj, rosterFull, settings);
+        const dayEvent =
+          monthEvents.find((ev) => ev.day === target.day) || null;
+        dayUpdates.push({ isoDate: target.isoDate, newEvent: dayEvent });
+      }
+
+      if (dayUpdates.length > 0) {
+        try {
+          let token = workspaceToken;
+          if (!token) {
+            token = await onRequestWorkspaceToken();
+          }
+          let result = await syncSpecificDaysInGoogleCalendar(
+            dayUpdates,
+            settings,
+            token
+          );
+          if (result.errors.length === 0) {
+            await logChange(
+              'agenda',
+              `Restaurou Google Calendar após desfazer ${swapDesc}.`
+            );
+            return 'Permuta desfeita, registro excluído e escala/Google Calendar restaurados.';
+          }
+          return `Permuta desfeita e escala restaurada, mas houve pendência ao atualizar o Google Calendar (${result.errors
+            .slice(0, 2)
+            .join('; ')
+            .slice(0, 200)}).`;
+        } catch (err: unknown) {
+          if (err instanceof GoogleWorkspaceError && err.status === 401) {
+            try {
+              const freshToken = await onRequestWorkspaceToken();
+              const retryResult = await syncSpecificDaysInGoogleCalendar(
+                dayUpdates,
+                settings,
+                freshToken
+              );
+              if (retryResult.errors.length === 0) {
+                await logChange(
+                  'agenda',
+                  `Restaurou Google Calendar após desfazer ${swapDesc}.`
+                );
+                return 'Permuta desfeita, registro excluído e escala/Google Calendar restaurados.';
+              }
+            } catch {
+              // Fall through to warning notice below
+            }
+          }
+          return 'Permuta desfeita e escala restaurada, mas a atualização no Google Calendar ficou pendente.';
+        }
+      }
+    }
+
+    return 'Permuta desfeita, registro excluído e escala restaurada com sucesso.';
   };
 
   const handleSyncPermutaCalendar = async (
@@ -2097,6 +2313,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onRejectPermuta={handleRejectPermuta}
               onCancelPermuta={handleCancelPermuta}
               onAcknowledgePermuta={handleAcknowledgePermuta}
+              onUndoPermuta={handleUndoPermuta}
               onSyncPermutaCalendar={handleSyncPermutaCalendar}
             />
           ) : activeTab === 'dados' ? (

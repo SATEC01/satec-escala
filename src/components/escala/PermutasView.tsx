@@ -6,6 +6,7 @@ import {
   Calendar,
   Check,
   Loader2,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import type {
@@ -50,6 +51,7 @@ interface PermutasViewProps {
   onRejectPermuta: (item: PermutaRecord) => Promise<void>;
   onCancelPermuta: (item: PermutaRecord) => Promise<void>;
   onAcknowledgePermuta: (item: PermutaRecord) => Promise<void>;
+  onUndoPermuta: (item: PermutaRecord) => Promise<string | null>;
   onSyncPermutaCalendar: (item: PermutaRecord) => Promise<string | null>;
 }
 
@@ -119,6 +121,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
   onRejectPermuta,
   onCancelPermuta,
   onAcknowledgePermuta,
+  onUndoPermuta,
   onSyncPermutaCalendar,
 }) => {
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
@@ -241,6 +244,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
   >('all');
   const [onlyMine, setOnlyMine] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmUndoId, setConfirmUndoId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{
     type: 'success' | 'warning' | 'error';
     text: string;
@@ -496,7 +500,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
 
   const handleAction = async (
     item: PermutaRecord,
-    action: 'accept' | 'reject' | 'cancel' | 'sync' | 'ack'
+    action: 'accept' | 'reject' | 'cancel' | 'sync' | 'ack' | 'undo'
   ) => {
     setBusyId(item.id);
     setActionNotice(null);
@@ -524,6 +528,18 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         setActionNotice({
           type: 'success',
           text: 'Ciência registrada com sucesso.',
+        });
+      } else if (action === 'undo') {
+        const msg = await onUndoPermuta(item);
+        setConfirmUndoId(null);
+        setActionNotice({
+          type:
+            msg && (msg.includes('pendente') || msg.includes('pendência'))
+              ? 'warning'
+              : 'success',
+          text:
+            msg ||
+            'Permuta desfeita, registro excluído e escala restaurada com sucesso.',
         });
       } else if (action === 'sync') {
         const msg = await onSyncPermutaCalendar(item);
@@ -1203,6 +1219,48 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                           )}
                           <span>Atualizar Agenda</span>
                         </button>
+                      )}
+
+                      {isAdmin && item.status === 'approved' && (
+                        confirmUndoId === item.id ? (
+                          <div className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                            <span className="text-[11px] font-medium text-rose-700">
+                              Desfazer troca?
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleAction(item, 'undo')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="w-3 h-3" />
+                              )}
+                              <span>Confirmar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmUndoId(null)}
+                              className="px-2 py-1 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmUndoId(item.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                            title="Reverter a troca na escala e excluir este registro"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Desfazer</span>
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
