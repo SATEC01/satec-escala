@@ -1109,7 +1109,6 @@ export async function upsertPushToken(payload: {
   const path = `push_tokens/${cleanId}`;
   try {
     const ref = doc(db, 'push_tokens', cleanId);
-    const snap = await getDoc(ref);
     const common = {
       emailLower: payload.emailLower.trim().toLowerCase().slice(0, 200),
       legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
@@ -1119,9 +1118,9 @@ export async function upsertPushToken(payload: {
       enabled: true,
       updatedAt: serverTimestamp(),
     };
-    if (snap.exists()) {
+    try {
       await updateDoc(ref, common);
-    } else {
+    } catch {
       await setDoc(ref, {
         uid: payload.uid.slice(0, 128),
         ...common,

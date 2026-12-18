@@ -457,7 +457,7 @@ service cloud.firestore {
 
     match /push_tokens/{tokenId} {
       allow get: if isValidId(tokenId) && isAuthorizedMember() && (
-        isSuperAdmin() || existing().uid == request.auth.uid
+        resource == null || isSuperAdmin() || existing().uid == request.auth.uid
       );
       allow list: if isAuthorizedMember() && (
         isSuperAdmin() || existing().uid == request.auth.uid

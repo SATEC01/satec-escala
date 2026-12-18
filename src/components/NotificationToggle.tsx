@@ -266,36 +266,10 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
               </button>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2 text-xs text-slate-700">
-              <div className="font-semibold text-slate-800">
-                Avisos automáticos enviados por volta das 12h (Brasília):
-              </div>
-              <ul className="space-y-1.5 text-slate-600 leading-relaxed">
-                <li className="flex items-start gap-2">
-                  <span className="font-mono text-teal-700 font-semibold">
-                    •
-                  </span>
-                  <span>
-                    <strong className="text-slate-800 font-medium">
-                      Véspera de serviço:
-                    </strong>{' '}
-                    lembrete quando você estiver escalado na SUP no dia seguinte.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-mono text-teal-700 font-semibold">
-                    •
-                  </span>
-                  <span>
-                    <strong className="text-slate-800 font-medium">
-                      Indisponibilidade prevista:
-                    </strong>{' '}
-                    alerta a 60 dias do início caso ainda não tenha sido
-                    confirmada.
-                  </span>
-                </li>
-              </ul>
-            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Ative para receber avisos e lembretes importantes da Escala TIOP
+              diretamente neste dispositivo. Você pode desativar quando quiser.
+            </p>
 
             {env.needsIOSInstall ? (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-2 leading-relaxed">
