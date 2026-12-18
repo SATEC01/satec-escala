@@ -27,9 +27,10 @@ export function isBootstrapAdminEmail(
   return (ADMIN_BOOTSTRAP_EMAILS as readonly string[]).includes(lower);
 }
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export { firebaseConfig };
 
 const basicProvider = new GoogleAuthProvider();
 basicProvider.setCustomParameters({

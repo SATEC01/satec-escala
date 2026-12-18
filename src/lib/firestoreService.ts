@@ -1095,3 +1095,52 @@ export async function fetchAuditLogs(): Promise<{
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
+
+export async function upsertPushToken(payload: {
+  tokenId: string;
+  uid: string;
+  emailLower: string;
+  legenda: string;
+  userLabel: string;
+  token: string;
+  platform: string;
+}): Promise<void> {
+  const cleanId = payload.tokenId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `push_tokens/${cleanId}`;
+  try {
+    const ref = doc(db, 'push_tokens', cleanId);
+    const snap = await getDoc(ref);
+    const common = {
+      emailLower: payload.emailLower.trim().toLowerCase().slice(0, 200),
+      legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
+      userLabel: payload.userLabel.trim().slice(0, 100),
+      token: payload.token.trim().slice(0, 500),
+      platform: payload.platform.trim().slice(0, 60),
+      enabled: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, common);
+    } else {
+      await setDoc(ref, {
+        uid: payload.uid.slice(0, 128),
+        ...common,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePushToken(tokenId: string): Promise<void> {
+  const cleanId = tokenId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!cleanId) return;
+  const path = `push_tokens/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'push_tokens', cleanId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+

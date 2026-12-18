@@ -1,0 +1,43 @@
+name: Daily Push Notifications (Escala TIOP)
+
+on:
+  schedule:
+    # 15:00 UTC = 12:00 Horário de Brasília (America/Sao_Paulo, UTC-3)
+    - cron: '0 15 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Simular envio sem disparar notificações reais'
+        required: false
+        type: boolean
+        default: false
+      target_date:
+        description: 'Data de referência opcional (YYYY-MM-DD) para testes'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  send_daily_notifications:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install firebase-admin
+        run: |
+          echo '{"private":true,"type":"module"}' > scripts/package.json
+          npm --prefix scripts install --no-audit --no-fund firebase-admin
+
+      - name: Run daily notification check
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          TARGET_DATE: ${{ inputs.target_date || '' }}
+        run: node scripts/send-notifications.mjs

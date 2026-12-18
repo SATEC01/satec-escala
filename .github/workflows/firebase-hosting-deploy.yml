@@ -18,6 +18,8 @@ jobs:
           node-version: 22
 
       - name: Install dependencies and build
+        env:
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY }}
         run: npm install --legacy-peer-deps && npm run build
 
       - name: Deploy to Firebase Hosting

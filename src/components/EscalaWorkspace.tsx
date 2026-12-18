@@ -33,6 +33,7 @@ import type {
 } from '../types/escala';
 import { isBootstrapAdminEmail } from '../lib/auth';
 import { PWAInstallButton } from './PWAInstallButton';
+import { NotificationToggle } from './NotificationToggle';
 import {
   confirmUnavailabilitySituation,
   createUnavailability,
@@ -440,8 +441,31 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         const pullsDuty = Boolean(
           effLeg && (matchedMember ? matchedMember.sup !== false : true)
         );
-        initialTabForBoot = pullsDuty || resolved.isAdmin ? 'inicio' : 'escala';
-        rootTabRef.current = initialTabForBoot;
+        const defaultRootTab: SectionTab =
+          pullsDuty || resolved.isAdmin ? 'inicio' : 'escala';
+        rootTabRef.current = defaultRootTab;
+
+        const requestedTab = new URLSearchParams(window.location.search).get(
+          'tab'
+        );
+        const allowedDeepLinks: SectionTab[] = [
+          'inicio',
+          'escala',
+          'indisponibilidades',
+          'servico24h',
+          'crtec_agenda',
+          'imprimir',
+          'dados',
+        ];
+        if (
+          requestedTab &&
+          allowedDeepLinks.includes(requestedTab as SectionTab) &&
+          (requestedTab !== 'inicio' || defaultRootTab === 'inicio')
+        ) {
+          initialTabForBoot = requestedTab as SectionTab;
+        } else {
+          initialTabForBoot = defaultRootTab;
+        }
         activeTabRef.current = initialTabForBoot;
         setActiveTab(initialTabForBoot);
       }
@@ -552,16 +576,28 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       }
 
       if (initialTabForBoot) {
+        const cleanUrl = window.location.pathname + window.location.hash;
         const rootState: WorkspaceHistoryState = {
           escalaNav: true,
-          tab: initialTabForBoot,
+          tab: rootTabRef.current,
           monthKey: resolvedInitialMonth,
           overlay: null,
           depth: 0,
         };
         historyDepthRef.current = 0;
         currentOverlayRef.current = null;
-        window.history.replaceState(rootState, '');
+        window.history.replaceState(rootState, '', cleanUrl);
+        if (initialTabForBoot !== rootTabRef.current) {
+          const deepLinkState: WorkspaceHistoryState = {
+            escalaNav: true,
+            tab: initialTabForBoot,
+            monthKey: resolvedInitialMonth,
+            overlay: null,
+            depth: 1,
+          };
+          window.history.pushState(deepLinkState, '');
+          historyDepthRef.current = 1;
+        }
       }
     } catch (err: unknown) {
       const msg =
@@ -700,6 +736,27 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
     return emailLower.split('@')[0] || user.displayName || 'Usuário';
   }, [rosterFull, user.email, user.displayName]);
+
+  const handleNotificationNavigateTab = useCallback(
+    (tab: string) => {
+      const validTabs: SectionTab[] = [
+        'inicio',
+        'escala',
+        'indisponibilidades',
+        'servico24h',
+        'crtec_agenda',
+        'imprimir',
+        'dados',
+      ];
+      if (!validTabs.includes(tab as SectionTab)) return;
+      if (tab === 'inicio' && rootTabRef.current !== 'inicio') {
+        navigateToTab('escala');
+        return;
+      }
+      navigateToTab(tab as SectionTab);
+    },
+    [navigateToTab]
+  );
 
   const logChange = useCallback(
     async (category: AuditLogCategory, message: string) => {
@@ -1306,6 +1363,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <NotificationToggle
+              uid={user.uid}
+              email={user.email || ''}
+              legenda={effectiveUserLegenda}
+              userLabel={currentUserLabel}
+              onNavigateTab={handleNotificationNavigateTab}
+            />
             <PWAInstallButton variant="toolbar" />
             {months.length > 0 && (
               <select

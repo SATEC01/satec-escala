@@ -249,6 +249,26 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPushToken(data) {
+      return data.keys().hasAll([
+          'uid', 'emailLower', 'legenda', 'userLabel',
+          'token', 'platform', 'enabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'emailLower', 'legenda', 'userLabel',
+          'token', 'platform', 'enabled', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.emailLower is string && data.emailLower.size() <= 200
+        && data.legenda is string && data.legenda.size() <= 8
+        && data.userLabel is string && data.userLabel.size() <= 100
+        && data.token is string && data.token.size() >= 10 && data.token.size() <= 500
+        && data.platform is string && data.platform.size() <= 60
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Startup connection check document
     match /test/connection {
       allow get: if true;
@@ -433,6 +453,35 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    match /push_tokens/{tokenId} {
+      allow get: if isValidId(tokenId) && isAuthorizedMember() && (
+        isSuperAdmin() || existing().uid == request.auth.uid
+      );
+      allow list: if isAuthorizedMember() && (
+        isSuperAdmin() || existing().uid == request.auth.uid
+      );
+      allow create: if isValidId(tokenId) && isAuthorizedMember()
+        && isValidPushToken(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(tokenId) && isAuthorizedMember()
+        && isValidPushToken(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(tokenId) && isAuthorizedMember() && (
+        isSuperAdmin() || existing().uid == request.auth.uid
+      );
+    }
+
+    match /notification_log/{logId} {
+      allow get: if isValidId(logId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow write: if false;
     }
   }
 }
