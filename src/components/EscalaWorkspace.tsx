@@ -1249,6 +1249,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   };
 
   const handleCreatePermuta = async (payload: {
+    mode: 'request' | 'execute';
     type: PermutaType;
     requesterLegenda: string;
     fromMonthKey: string;
@@ -1264,7 +1265,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       throw new Error('A troca casada só pode ser feita dentro do mesmo mês.');
     }
 
-    const isAdminExec = Boolean(roleInfo?.isAdmin);
+    const isAdminExec = Boolean(roleInfo?.isAdmin) && payload.mode === 'execute';
     const reqLeg = isAdminExec
       ? payload.requesterLegenda.trim().toUpperCase()
       : (effectiveUserLegenda || payload.requesterLegenda).trim().toUpperCase();
@@ -2072,6 +2073,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               unavailabilities={unavailabilities}
               permutas={permutas}
               isAdmin={roleInfo.isAdmin}
+              isDutySupervisor={isDutySupervisor}
               userUid={user.uid}
               userLegenda={effectiveUserLegenda}
               userLabel={currentUserLabel}

@@ -29,10 +29,12 @@ interface PermutasViewProps {
   unavailabilities: UnavailabilityRecord[];
   permutas: PermutaRecord[];
   isAdmin: boolean;
+  isDutySupervisor: boolean;
   userUid: string;
   userLegenda: string;
   userLabel: string;
   onCreatePermuta: (payload: {
+    mode: 'request' | 'execute';
     type: PermutaType;
     requesterLegenda: string;
     fromMonthKey: string;
@@ -108,6 +110,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
   unavailabilities,
   permutas,
   isAdmin,
+  isDutySupervisor,
   userUid,
   userLegenda,
   userLabel,
@@ -210,6 +213,13 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     return scheduledSupervisors[0]?.legenda || '';
   }, [myLeg, scheduledLegendasSet, scheduledSupervisors]);
 
+  const canToggleMode = isAdmin && isDutySupervisor;
+  const [formMode, setFormMode] = useState<'request' | 'execute'>(
+    isAdmin && !isDutySupervisor ? 'execute' : 'request'
+  );
+  const isExecuteMode =
+    isAdmin && (!isDutySupervisor || formMode === 'execute');
+
   const [swapType, setSwapType] = useState<PermutaType>('casada');
   const [adminRequesterLeg, setAdminRequesterLeg] = useState<string>(
     defaultAdminRequesterLeg
@@ -236,7 +246,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     text: string;
   } | null>(null);
 
-  const effectiveRequesterLeg = isAdmin
+  const effectiveRequesterLeg = isExecuteMode
     ? adminRequesterLeg && scheduledLegendasSet.has(adminRequesterLeg)
       ? adminRequesterLeg
       : defaultAdminRequesterLeg
@@ -446,6 +456,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     setSubmitting(true);
     try {
       const msg = await onCreatePermuta({
+        mode: isExecuteMode ? 'execute' : 'request',
         type: swapType,
         requesterLegenda: effectiveRequesterLeg,
         fromMonthKey: selectedFromShift.monthKey,
@@ -466,8 +477,8 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         type: msg && msg.includes('pendente') ? 'warning' : 'success',
         text:
           msg ||
-          (isAdmin
-            ? 'Permuta executada e escala atualizada! Os envolvidos serão alertados.'
+          (isExecuteMode
+            ? 'Permuta efetivada e escala atualizada! Os envolvidos receberão o aviso de ciência.'
             : 'Solicitação de permuta registrada! Ela já aparece na Home do substituto para aceite.'),
       });
     } catch (err: unknown) {
@@ -553,7 +564,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     });
   }, [permutas, statusFilter, onlyMine, userUid, myLeg]);
 
-  const canUseForm = isAdmin
+  const canUseForm = isExecuteMode
     ? scheduledSupervisors.length > 0
     : Boolean(myLeg);
 
@@ -562,14 +573,65 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
       {/* Formulário */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <ArrowLeftRight
-              className="w-4 h-4 text-teal-700 shrink-0"
-              aria-hidden="true"
-            />
-            <h2 className="text-sm font-semibold text-slate-900">
-              {isAdmin ? 'Executar permuta' : 'Solicitar permuta'}
-            </h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight
+                className="w-4 h-4 text-teal-700 shrink-0"
+                aria-hidden="true"
+              />
+              <h2 className="text-sm font-semibold text-slate-900">
+                {isExecuteMode ? 'Efetuar permuta' : 'Solicitar permuta'}
+              </h2>
+            </div>
+
+            {canToggleMode && (
+              <div
+                className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200/70"
+                role="tablist"
+                aria-label="Modo de atuação"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!isExecuteMode}
+                  onClick={() => {
+                    setFormMode('request');
+                    setFromShiftKey('');
+                    setTargetLeg('');
+                    setToShiftKey('');
+                    setFormError(null);
+                    setFormFeedback(null);
+                  }}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                    !isExecuteMode
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Supervisor (solicitar)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isExecuteMode}
+                  onClick={() => {
+                    setFormMode('execute');
+                    setFromShiftKey('');
+                    setTargetLeg('');
+                    setToShiftKey('');
+                    setFormError(null);
+                    setFormFeedback(null);
+                  }}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                    isExecuteMode
+                      ? 'bg-teal-700 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Escalante (efetuar)
+                </button>
+              </div>
+            )}
           </div>
 
           <div
@@ -621,8 +683,8 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
           {!canUseForm ? (
             <p className="text-slate-500">
-              {isAdmin
-                ? 'Nenhum serviço futuro encontrado nas escalas ativas para executar permutas.'
+              {isExecuteMode
+                ? 'Nenhum serviço futuro encontrado nas escalas ativas para efetuar permutas.'
                 : 'Sua conta não possui legenda de supervisor de serviço vinculada para solicitar permutas.'}
             </p>
           ) : (
@@ -637,7 +699,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                   <label className="block font-medium text-slate-700 mb-1">
                     Solicitante
                   </label>
-                  {isAdmin ? (
+                  {isExecuteMode ? (
                     <select
                       value={effectiveRequesterLeg}
                       onChange={(e) => {
@@ -814,7 +876,12 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[11px] text-slate-500">
+                  {isExecuteMode
+                    ? 'Aplica a troca imediatamente na escala e solicita Ciente na Home dos envolvidos.'
+                    : 'Envia a solicitação para aceite na Home do substituto.'}
+                </p>
                 <button
                   type="submit"
                   disabled={submitting || requesterShifts.length === 0}
@@ -822,13 +889,13 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                 >
                   {submitting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : isAdmin ? (
+                  ) : isExecuteMode ? (
                     <Check className="w-3.5 h-3.5" />
                   ) : (
                     <ArrowLeftRight className="w-3.5 h-3.5" />
                   )}
                   <span>
-                    {isAdmin ? 'Executar permuta' : 'Solicitar permuta'}
+                    {isExecuteMode ? 'Efetuar permuta' : 'Solicitar permuta'}
                   </span>
                 </button>
               </div>
