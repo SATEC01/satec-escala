@@ -176,13 +176,14 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
     return map;
   }, [sortedMonths]);
 
-  // Strip: starts yesterday (-1) + today (0) + next 6 days (+1..+6) = 8 balanced tiles
+  // Strip: 7 days in a single row — yesterday (-1), today (0), +1..+5
   const stripDays = useMemo(() => {
-    return Array.from({ length: 8 }, (_, idx) => {
-      const offset = idx - 1; // -1 (ontem), 0 (hoje), +1..+6
+    return Array.from({ length: 7 }, (_, idx) => {
+      const offset = idx - 1; // -1 (ontem), 0 (hoje), +1..+5
       const iso = addDaysIso(todayIso, offset);
       const [y, m, d] = iso.split('-').map(Number);
       const entry = dayLookup.get(iso) || null;
+      const weekdayIdx = getWeekdayNumber(y, m, d) - 1;
       return {
         iso,
         offset,
@@ -191,6 +192,7 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
         year: y,
         isYesterday: offset === -1,
         isToday: offset === 0,
+        weekdayHeader: WEEKDAY_HEADERS[weekdayIdx] || getWeekdayShortPt(y, m, d),
         weekday: getWeekdayShortPt(y, m, d),
         isWeekend: isWeekendDay(y, m, d),
         holidayName: getBrazilHolidayName(y, m, d),
@@ -407,7 +409,7 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
       </button>
 
       {!expanded ? (
-        /* Collapsed 8-day strip: yesterday -> today -> next 6 days */
+        /* Collapsed single-row 7-day strip matching expanded calendar cell size */
         <div
           role="button"
           tabIndex={0}
@@ -419,12 +421,32 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
             }
           }}
           aria-label="Expandir calendário mensal da Supervisão"
-          className="p-4 sm:p-5 cursor-pointer hover:bg-slate-50/40 transition-colors"
+          className="px-4 py-3 sm:px-5 sm:py-4 cursor-pointer hover:bg-slate-50/40 transition-colors"
         >
-          <div className="grid grid-cols-4 lg:grid-cols-8 gap-2">
+          {/* Weekday headers */}
+          <div className="grid grid-cols-7 gap-1 sm:gap-1.5 mb-1.5">
+            {stripDays.map((item) => (
+              <div
+                key={`hdr-${item.iso}`}
+                className={`text-center text-[11px] leading-tight py-0.5 ${
+                  item.isToday
+                    ? 'font-bold text-teal-700'
+                    : item.isWeekend
+                    ? 'font-semibold text-rose-700'
+                    : item.isYesterday
+                    ? 'font-medium text-slate-400'
+                    : 'font-semibold text-slate-500'
+                }`}
+              >
+                {item.isToday ? 'Hoje' : item.weekdayHeader}
+              </div>
+            ))}
+          </div>
+
+          {/* 7 compact day cells matching the expanded monthly calendar */}
+          <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
             {stripDays.map((item) => {
               const dayStr = String(item.day).padStart(2, '0');
-              const isSpecial = item.isWeekend || Boolean(item.holidayName);
               const leg = item.entry?.turno1 || '';
               const leg2 = item.entry?.turno2 || '';
               const hasGap = Boolean(item.entry && !leg);
@@ -442,56 +464,52 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                 <div
                   key={item.iso}
                   title={titleParts.join(' · ')}
-                  className={`px-2 py-2.5 rounded-lg border text-center transition-colors flex flex-col items-center justify-center min-h-[60px] ${
+                  className={`relative min-h-[52px] sm:min-h-[58px] p-1.5 rounded-lg border flex flex-col items-center justify-between transition-colors ${
                     !item.entry
-                      ? 'border-slate-100 bg-slate-50/40 text-slate-400'
-                      : hasGap
-                      ? 'border-red-200 bg-red-50/60 text-red-900'
-                      : item.isToday
-                      ? isSpecial
-                        ? 'border-rose-500 bg-rose-50 text-rose-950'
-                        : 'border-teal-600 bg-teal-50/90 text-teal-950'
+                      ? item.isToday
+                        ? 'border-emerald-200 bg-emerald-50/70 text-slate-400'
+                        : 'border-slate-100 bg-slate-50/40 text-slate-400'
                       : item.isYesterday
-                      ? isSpecial
-                        ? 'border-rose-200/70 bg-rose-50/40 text-rose-800/80'
-                        : 'border-slate-200/80 bg-slate-50/80 text-slate-600'
+                      ? 'border-slate-200/80 bg-slate-100/70 text-slate-500'
+                      : hasGap
+                      ? 'border-red-200 bg-red-50/60 text-red-800'
+                      : item.isToday
+                      ? 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
                       : isMine
-                      ? 'border-teal-400 bg-teal-50/60 text-teal-950'
-                      : isSpecial
-                      ? 'border-rose-200 bg-rose-50/70 text-rose-900'
-                      : 'border-slate-200 bg-slate-50/40 text-slate-900'
+                      ? 'border-teal-400 bg-teal-50/80 text-teal-950'
+                      : 'border-slate-200/90 bg-white text-slate-900'
+                  } ${
+                    item.isToday ? 'ring-2 ring-inset ring-teal-600' : ''
                   }`}
                 >
                   <span
-                    className={`text-[10px] font-semibold tracking-wide leading-none font-mono tabular-nums ${
+                    className={`self-start text-[10px] sm:text-[11px] font-mono tabular-nums leading-none ${
                       item.isToday
-                        ? isSpecial
-                          ? 'text-rose-700'
-                          : 'text-teal-700'
-                        : item.isYesterday
-                        ? 'text-slate-400'
-                        : isSpecial
-                        ? 'text-rose-700'
-                        : 'text-slate-500'
+                        ? 'font-bold text-teal-700'
+                        : 'text-slate-400'
                     }`}
                   >
-                    {item.isYesterday
-                      ? `ONT ${dayStr}`
-                      : item.isToday
-                      ? `HOJE ${dayStr}`
-                      : `${item.weekday} ${dayStr}`}
+                    {dayStr}
                   </span>
+
                   <span
-                    className={`mt-1.5 text-sm font-bold font-mono leading-none ${
-                      hasGap ? 'text-red-600' : ''
+                    className={`text-sm sm:text-base font-bold font-mono leading-none my-auto ${
+                      hasGap
+                        ? 'text-red-500'
+                        : !item.entry
+                        ? 'text-slate-300'
+                        : ''
                     }`}
                   >
                     {leg || '—'}
                   </span>
-                  {leg2 && (
-                    <span className="mt-1 text-[10px] font-mono text-teal-700 leading-none">
-                      + {leg2}
+
+                  {leg2 ? (
+                    <span className="text-[9px] font-mono font-semibold text-teal-700 leading-none">
+                      +{leg2}
                     </span>
+                  ) : (
+                    <span className="h-[9px]" aria-hidden="true" />
                   )}
                 </div>
               );
@@ -615,7 +633,6 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                   }
 
                   const dayStr = String(cell.day).padStart(2, '0');
-                  const isSpecial = cell.isWeekend || Boolean(cell.holidayName);
                   const isMine =
                     myLeg !== '' &&
                     (cell.turno1 === myLeg || cell.turno2 === myLeg);
@@ -648,21 +665,19 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                       title={cellTitle}
                       className={`relative min-h-[52px] sm:min-h-[58px] p-1.5 rounded-lg border flex flex-col items-center justify-between transition-colors cursor-pointer ${
                         !cell.hasMonthSchedule
-                          ? 'border-slate-100 bg-slate-50/40 text-slate-400 hover:border-slate-200'
+                          ? cell.isToday
+                            ? 'border-emerald-200 bg-emerald-50/70 text-slate-400 hover:border-emerald-300'
+                            : 'border-slate-100 bg-slate-50/40 text-slate-400 hover:border-slate-200'
                           : hasGap
                           ? 'border-red-200 bg-red-50/60 text-red-800 hover:border-red-300'
+                          : cell.isToday
+                          ? 'border-emerald-200 bg-emerald-50/80 text-emerald-950 hover:bg-emerald-50'
                           : isMine
-                          ? isSpecial
-                            ? 'border-teal-400 bg-teal-50/80 text-teal-950 hover:border-teal-500'
-                            : 'border-teal-400 bg-teal-50/80 text-teal-950 hover:border-teal-500'
-                          : isSpecial
-                          ? 'border-rose-200/80 bg-rose-50/70 text-rose-900 hover:border-rose-300'
+                          ? 'border-teal-400 bg-teal-50/80 text-teal-950 hover:border-teal-500'
                           : 'border-slate-200/90 bg-white text-slate-900 hover:border-slate-300 hover:bg-slate-50/60'
                       } ${
                         cell.isToday
-                          ? isSpecial
-                            ? 'ring-2 ring-inset ring-rose-500'
-                            : 'ring-2 ring-inset ring-teal-600'
+                          ? 'ring-2 ring-inset ring-teal-600'
                           : isSelected
                           ? 'ring-2 ring-inset ring-slate-900/60'
                           : ''
@@ -671,11 +686,7 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                       <span
                         className={`self-start text-[10px] sm:text-[11px] font-mono tabular-nums leading-none ${
                           cell.isToday
-                            ? isSpecial
-                              ? 'font-bold text-rose-700'
-                              : 'font-bold text-teal-700'
-                            : isSpecial
-                            ? 'font-medium text-rose-700'
+                            ? 'font-bold text-teal-700'
                             : 'text-slate-400'
                         }`}
                       >
@@ -769,7 +780,7 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
             <span>Arraste para o lado para navegar pelos meses</span>
             <div className="flex flex-wrap items-center gap-3 text-slate-500">
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm border-2 border-teal-600 inline-block" />
+                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-50 border-2 border-teal-600 inline-block" />
                 <span>Hoje</span>
               </span>
               {myLeg && (
@@ -778,10 +789,6 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                   <span>Meu serviço ({myLeg})</span>
                 </span>
               )}
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-rose-50 border border-rose-300 inline-block" />
-                <span>Fim de semana / feriado</span>
-              </span>
             </div>
           </div>
         </div>

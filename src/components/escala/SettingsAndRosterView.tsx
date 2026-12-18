@@ -1,7 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Save, Plus, Trash2, GripVertical } from 'lucide-react';
-import type { GlobalSettings, RosterFull } from '../../types/escala';
+import type {
+  GlobalSettings,
+  RosterFull,
+  Service24hConfig,
+} from '../../types/escala';
 import { isBootstrapAdminEmail } from '../../lib/auth';
+import { Service24hView } from './Service24hView';
 
 interface UnlinkedDbAccount {
   source: 'team_members' | 'admins';
@@ -15,10 +20,12 @@ interface UnlinkedDbAccount {
 interface SettingsAndRosterViewProps {
   settings: GlobalSettings;
   roster: RosterFull[];
+  service24hConfig: Service24hConfig;
   unlinkedDbAccounts?: UnlinkedDbAccount[];
   isAdmin: boolean;
   canManageUsers: boolean;
   onSaveSettings: (updated: GlobalSettings) => Promise<void>;
+  onSaveService24h: (updated: Service24hConfig) => Promise<void>;
   onSaveMember: (member: RosterFull) => Promise<void>;
   onDeleteMember: (memberId: string, email?: string) => Promise<void>;
   onReorderRoster: (ordered: RosterFull[]) => Promise<void>;
@@ -40,17 +47,24 @@ function formatSaveError(err: unknown): string {
 export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   settings,
   roster,
+  service24hConfig,
   unlinkedDbAccounts = [],
   isAdmin,
   canManageUsers,
   onSaveSettings,
+  onSaveService24h,
   onSaveMember,
   onDeleteMember,
   onReorderRoster,
 }) => {
   const [draftSettings, setDraftSettings] = useState<GlobalSettings>(settings);
-  const [isSavingSettings, setIsSavingSettings] = useState(false);
-  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  const [savingSection, setSavingSection] = useState<
+    'unidade' | 'agenda' | 'crtec' | null
+  >(null);
+  const [savedSectionMsg, setSavedSectionMsg] = useState<{
+    section: 'unidade' | 'agenda' | 'crtec';
+    text: string;
+  } | null>(null);
 
   const [orderedRoster, setOrderedRoster] = useState<RosterFull[]>(roster);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -68,20 +82,45 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   const [isDeletingMember, setIsDeletingMember] = useState(false);
 
   useEffect(() => {
+    setDraftSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
     setOrderedRoster(roster);
   }, [roster]);
 
-  const handleSaveSettings = async (e: React.FormEvent) => {
+  const supervisorByLegenda = useMemo(() => {
+    const map = new Map<string, RosterFull>();
+    for (const m of orderedRoster) {
+      const key = m.legenda.trim().toUpperCase();
+      if (key) map.set(key, m);
+    }
+    return map;
+  }, [orderedRoster]);
+
+  const handleSaveSettingsSection = async (
+    section: 'unidade' | 'agenda' | 'crtec',
+    e: React.FormEvent
+  ) => {
     e.preventDefault();
     if (!isAdmin) return;
-    setIsSavingSettings(true);
-    setSettingsMsg(null);
+    setSavingSection(section);
+    setSavedSectionMsg(null);
+    const messages: Record<'unidade' | 'agenda' | 'crtec', string> = {
+      unidade: 'Parâmetros da unidade atualizados na nuvem.',
+      agenda: 'Configurações do Google Agenda atualizadas na nuvem.',
+      crtec: 'Mapeamento CRTEC atualizado na nuvem.',
+    };
     try {
       await onSaveSettings(draftSettings);
-      setSettingsMsg('Parâmetros atualizados na nuvem.');
-      setTimeout(() => setSettingsMsg(null), 3000);
+      setSavedSectionMsg({ section, text: messages[section] });
+      setTimeout(() => {
+        setSavedSectionMsg((prev) =>
+          prev?.section === section ? null : prev
+        );
+      }, 3000);
     } finally {
-      setIsSavingSettings(false);
+      setSavingSection(null);
     }
   };
 
@@ -223,13 +262,13 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     : false;
 
   return (
-    <div className="space-y-8">
-      {/* Roster Management */}
+    <div className="space-y-6">
+      {/* 1. Usuários e Efetivo */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Usuários e Efetivo (Legenda)
+              Usuários e Efetivo
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {canManageUsers
@@ -606,28 +645,30 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
         )}
       </section>
 
-      {/* Global Parameters & CRTEC Map */}
+      {/* 2. Parâmetros da Unidade */}
       <form
-        onSubmit={handleSaveSettings}
-        className="rounded-xl border border-slate-200 bg-white p-6 space-y-6"
+        onSubmit={(e) => void handleSaveSettingsSection('unidade', e)}
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Parâmetros da Unidade, Agenda e CRTEC
+              Parâmetros da Unidade
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Parâmetros gerais de assinatura, agendas e tradução CRTEC.
+              Assinaturas oficiais utilizadas nos documentos e na impressão da escala.
             </p>
           </div>
           {isAdmin ? (
             <button
               type="submit"
-              disabled={isSavingSettings}
+              disabled={savingSection !== null}
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{isSavingSettings ? 'Salvando...' : 'Salvar parâmetros'}</span>
+              <span>
+                {savingSection === 'unidade' ? 'Salvando...' : 'Salvar'}
+              </span>
             </button>
           ) : (
             <span className="text-xs text-slate-500">
@@ -636,14 +677,17 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
           )}
         </div>
 
-        {settingsMsg && (
-          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
-            {settingsMsg}
-          </div>
-        )}
+        <div className="p-6 space-y-4">
+          {savedSectionMsg?.section === 'unidade' && (
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+              {savedSectionMsg.text}
+            </div>
+          )}
 
-        <fieldset disabled={!isAdmin} className="space-y-6 disabled:opacity-80">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <fieldset
+            disabled={!isAdmin}
+            className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs disabled:opacity-80"
+          >
             <div>
               <label className="block font-medium text-slate-700 mb-1">
                 Escalante (Assinatura)
@@ -709,9 +753,53 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
               />
             </div>
-          </div>
+          </fieldset>
+        </div>
+      </form>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs pt-2 border-t border-slate-100">
+      {/* 3. Google Agenda */}
+      <form
+        onSubmit={(e) => void handleSaveSettingsSection('agenda', e)}
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Google Agenda
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              IDs das agendas utilizadas na publicação mensal e no envio de convites.
+            </p>
+          </div>
+          {isAdmin ? (
+            <button
+              type="submit"
+              disabled={savingSection !== null}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>
+                {savingSection === 'agenda' ? 'Salvando...' : 'Salvar'}
+              </span>
+            </button>
+          ) : (
+            <span className="text-xs text-slate-500">
+              Somente o Escalante pode alterar estas agendas.
+            </span>
+          )}
+        </div>
+
+        <div className="p-6 space-y-4">
+          {savedSectionMsg?.section === 'agenda' && (
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+              {savedSectionMsg.text}
+            </div>
+          )}
+
+          <fieldset
+            disabled={!isAdmin}
+            className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs disabled:opacity-80"
+          >
             <div>
               <label className="block font-medium text-slate-700 mb-1">
                 ID Google Calendar (Convite)
@@ -744,38 +832,97 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
               />
             </div>
-          </div>
+          </fieldset>
+        </div>
+      </form>
 
-          {/* CRTEC Mapping Editor */}
-          <div className="pt-2 border-t border-slate-100">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-semibold text-slate-700">
-                Mapeamento de legendas TIOP → CRTEC
-              </span>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDraftSettings({
-                      ...draftSettings,
-                      crtecMap: [
-                        ...draftSettings.crtecMap,
-                        { tiop: '', crtec: '' },
-                      ],
-                    })
-                  }
-                  className="text-xs font-medium text-teal-700 hover:underline cursor-pointer"
-                >
-                  + Adicionar regra
-                </button>
-              )}
+      {/* 4. Mapeamento CRTEC */}
+      <form
+        onSubmit={(e) => void handleSaveSettingsSection('crtec', e)}
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Mapeamento CRTEC
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Correspondência entre as legendas TIOP e os códigos exportados para o CRTEC.
+            </p>
+          </div>
+          {isAdmin ? (
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftSettings({
+                    ...draftSettings,
+                    crtecMap: [
+                      ...draftSettings.crtecMap,
+                      { tiop: '', crtec: '' },
+                    ],
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar regra</span>
+              </button>
+              <button
+                type="submit"
+                disabled={savingSection !== null}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>
+                  {savingSection === 'crtec' ? 'Salvando...' : 'Salvar'}
+                </span>
+              </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {draftSettings.crtecMap.map((entry, idx) => (
+          ) : (
+            <span className="text-xs text-slate-500">
+              Somente o Escalante pode alterar o mapeamento.
+            </span>
+          )}
+        </div>
+
+        <div className="p-6 space-y-4">
+          {savedSectionMsg?.section === 'crtec' && (
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+              {savedSectionMsg.text}
+            </div>
+          )}
+
+          <fieldset
+            disabled={!isAdmin}
+            className="grid grid-cols-1 md:grid-cols-2 gap-2.5 disabled:opacity-80"
+          >
+            {draftSettings.crtecMap.map((entry, idx) => {
+              const tiopKey = entry.tiop.trim().toUpperCase();
+              const matchedSup = tiopKey
+                ? supervisorByLegenda.get(tiopKey)
+                : undefined;
+              const supLabel = matchedSup
+                ? `${matchedSup.grad} ${matchedSup.nomeGuerra}`.trim()
+                : tiopKey
+                ? 'Sem vínculo no efetivo'
+                : '—';
+
+              return (
                 <div
                   key={idx}
-                  className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 bg-slate-50"
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70"
                 >
+                  <span
+                    title={supLabel}
+                    className={`text-xs truncate flex-1 min-w-0 ${
+                      matchedSup
+                        ? 'font-medium text-slate-800'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {supLabel}
+                  </span>
                   <input
                     type="text"
                     value={entry.tiop}
@@ -788,9 +935,12 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       setDraftSettings({ ...draftSettings, crtecMap: next });
                     }}
                     placeholder="TIOP"
-                    className="w-16 px-2 py-1 text-xs font-mono text-center rounded border border-slate-200 bg-white"
+                    aria-label={`Legenda TIOP regra ${idx + 1}`}
+                    className="w-14 px-2 py-1 text-xs font-mono font-bold text-center rounded border border-slate-200 bg-white text-teal-800 shrink-0"
                   />
-                  <span className="text-slate-400">→</span>
+                  <span className="text-slate-400 shrink-0" aria-hidden="true">
+                    →
+                  </span>
                   <input
                     type="text"
                     value={entry.crtec}
@@ -803,7 +953,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       setDraftSettings({ ...draftSettings, crtecMap: next });
                     }}
                     placeholder="CRTEC"
-                    className="w-16 px-2 py-1 text-xs font-mono text-center rounded border border-slate-200 bg-white"
+                    aria-label={`Código CRTEC regra ${idx + 1}`}
+                    className="w-14 px-2 py-1 text-xs font-mono font-semibold text-center rounded border border-slate-200 bg-white text-slate-900 shrink-0"
                   />
                   {isAdmin && (
                     <button
@@ -816,18 +967,38 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                           ),
                         })
                       }
-                      className="ml-auto text-slate-400 hover:text-red-600 cursor-pointer"
+                      className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0 p-1"
                       aria-label="Remover mapeamento"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-              ))}
-            </div>
-          </div>
-        </fieldset>
+              );
+            })}
+          </fieldset>
+        </div>
       </form>
+
+      {/* 5. Serviço 24h */}
+      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200">
+          <h2 className="text-base font-semibold text-slate-900">
+            Serviço 24h
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Referência da escala de 24h, carga horária do expediente e limite mensal de serviços.
+          </p>
+        </div>
+        <div className="p-6">
+          <Service24hView
+            embedded
+            config={service24hConfig}
+            isAdmin={isAdmin}
+            onSave={onSaveService24h}
+          />
+        </div>
+      </section>
 
       {/* Edit/Add Member Modal */}
       {canManageUsers && editingMember && (

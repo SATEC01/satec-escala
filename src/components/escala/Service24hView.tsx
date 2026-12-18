@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
 import type { Service24hConfig } from '../../types/escala';
 
 interface Service24hViewProps {
   config: Service24hConfig;
   isAdmin: boolean;
+  embedded?: boolean;
   onSave: (updated: Service24hConfig) => Promise<void>;
 }
 
@@ -25,6 +26,7 @@ function formatHoursPt(val: number): string {
 export const Service24hView: React.FC<Service24hViewProps> = ({
   config,
   isAdmin,
+  embedded = false,
   onSave,
 }) => {
   const [chSegQui, setChSegQui] = useState<number>(config.chSegQui);
@@ -32,6 +34,12 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
   const [maxSvc, setMaxSvc] = useState<number>(config.maxSvc ?? 7);
   const [isSaving, setIsSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    setChSegQui(config.chSegQui);
+    setChSex(config.chSex);
+    setMaxSvc(config.maxSvc ?? 7);
+  }, [config.chSegQui, config.chSex, config.maxSvc]);
 
   const totalSegQui = chSegQui * DIAS_SEG_QUI;
   const totalSex = chSex * DIAS_SEX;
@@ -56,9 +64,16 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-xl">
-      {/* Table 1: Serviço de escala de 24h */}
-      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+    <div className={embedded ? 'space-y-5' : 'space-y-6 max-w-xl'}>
+      <div
+        className={
+          embedded
+            ? 'grid grid-cols-1 lg:grid-cols-2 gap-5 items-start'
+            : 'space-y-6'
+        }
+      >
+        {/* Table 1: Serviço de escala de 24h */}
+        <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr className="bg-slate-100 border-b border-slate-300">
@@ -130,10 +145,11 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
             })}
           </tbody>
         </table>
-      </section>
+        </div>
 
-      {/* Table 2: Carga horária MÁXIMA do expediente */}
-      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="space-y-5">
+          {/* Table 2: Carga horária MÁXIMA do expediente */}
+          <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr className="bg-red-600 text-white">
@@ -229,40 +245,42 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
             </tr>
           </tbody>
         </table>
-      </section>
+          </div>
 
-      {/* Quantidade máxima de serviço */}
-      <section className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 flex items-center justify-between gap-4 text-sm">
-        <div>
-          <span className="font-semibold text-slate-900 block">
-            Quantidade máxima de serviço
-          </span>
-          <span className="text-xs text-slate-500">
-            Limite mensal de serviços por militar na construção da escala.
-          </span>
+          {/* Quantidade máxima de serviço */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3.5 flex items-center justify-between gap-4 text-sm">
+            <div>
+              <span className="font-semibold text-slate-900 block">
+                Quantidade máxima de serviço
+              </span>
+              <span className="text-xs text-slate-500">
+                Limite mensal de serviços por militar na construção da escala.
+              </span>
+            </div>
+            {isAdmin ? (
+              <input
+                type="number"
+                min={1}
+                max={31}
+                step={1}
+                value={maxSvc}
+                onChange={(e) => {
+                  const v = Math.round(Number(e.target.value));
+                  setMaxSvc(Number.isFinite(v) ? Math.min(31, Math.max(1, v)) : 1);
+                  setSavedNotice(false);
+                }}
+                onBlur={handleSave}
+                aria-label="Quantidade máxima de serviço"
+                className="w-20 px-2 py-1.5 text-center font-mono font-bold tabular-nums text-sm rounded border border-teal-500 bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+              />
+            ) : (
+              <span className="font-mono font-bold tabular-nums text-slate-900 px-3 py-1 bg-slate-100 rounded">
+                {maxSvc}
+              </span>
+            )}
+          </div>
         </div>
-        {isAdmin ? (
-          <input
-            type="number"
-            min={1}
-            max={31}
-            step={1}
-            value={maxSvc}
-            onChange={(e) => {
-              const v = Math.round(Number(e.target.value));
-              setMaxSvc(Number.isFinite(v) ? Math.min(31, Math.max(1, v)) : 1);
-              setSavedNotice(false);
-            }}
-            onBlur={handleSave}
-            aria-label="Quantidade máxima de serviço"
-            className="w-20 px-2 py-1.5 text-center font-mono font-bold tabular-nums text-sm rounded border border-teal-500 bg-teal-50/40 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
-          />
-        ) : (
-          <span className="font-mono font-bold tabular-nums text-slate-900 px-3 py-1 bg-slate-100 rounded">
-            {maxSvc}
-          </span>
-        )}
-      </section>
+      </div>
 
       {isAdmin && (isDirty || isSaving || savedNotice) && (
         <div className="flex items-center justify-between text-xs">

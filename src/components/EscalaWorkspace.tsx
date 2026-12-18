@@ -16,7 +16,6 @@ import {
   Loader2,
   ShieldAlert,
   DatabaseZap,
-  Clock,
   ScrollText,
   Eye,
 } from 'lucide-react';
@@ -92,7 +91,6 @@ import { PermutasView } from './escala/PermutasView';
 import { CrtecAndAgendaView } from './escala/CrtecAndAgendaView';
 import { PrintView } from './escala/PrintView';
 import { SettingsAndRosterView } from './escala/SettingsAndRosterView';
-import { Service24hView } from './escala/Service24hView';
 import { LogsView } from './escala/LogsView';
 import { SupervisorHomeView } from './escala/SupervisorHomeView';
 import { AdminHomeView } from './escala/AdminHomeView';
@@ -103,7 +101,6 @@ type SectionTab =
   | 'quantitativo'
   | 'indisponibilidades'
   | 'permutas'
-  | 'servico24h'
   | 'crtec_agenda'
   | 'imprimir'
   | 'dados'
@@ -467,16 +464,17 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           pullsDuty || resolved.isAdmin ? 'inicio' : 'escala';
         rootTabRef.current = defaultRootTab;
 
-        const requestedTab = new URLSearchParams(window.location.search).get(
+        const rawRequestedTab = new URLSearchParams(window.location.search).get(
           'tab'
         );
+        const requestedTab =
+          rawRequestedTab === 'servico24h' ? 'dados' : rawRequestedTab;
         const isMasterBoot = isBootstrapAdminEmail(user.email);
         const allowedDeepLinks: SectionTab[] = [
           'inicio',
           'escala',
           'indisponibilidades',
           'permutas',
-          'servico24h',
           'crtec_agenda',
           ...(isMasterBoot ? (['imprimir'] as SectionTab[]) : []),
           'dados',
@@ -791,13 +789,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const activeActorLabel = simulatedMember ? simulatedLabel : currentUserLabel;
 
   const handleNotificationNavigateTab = useCallback(
-    (tab: string) => {
+    (rawTab: string) => {
+      const tab = rawTab === 'servico24h' ? 'dados' : rawTab;
       const validTabs: SectionTab[] = [
         'inicio',
         'escala',
         'indisponibilidades',
         'permutas',
-        'servico24h',
         'crtec_agenda',
         ...(isBootstrapAdminEmail(user.email)
           ? (['imprimir'] as SectionTab[])
@@ -1901,7 +1899,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             A conta <strong className="font-mono">{user.email}</strong> ainda
             não está vinculada ao efetivo de Supervisores TIOP. Solicite ao
             escalante para cadastrar este endereço Gmail na aba{' '}
-            <strong>Dados e Efetivo</strong>.
+            <strong>Configurações</strong>.
           </p>
           <button
             type="button"
@@ -2069,11 +2067,6 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       badge: pendingPermutasBadgeCount > 0 ? pendingPermutasBadgeCount : undefined,
     },
     {
-      id: 'servico24h',
-      label: 'Serviço de 24h',
-      icon: <Clock className="w-4 h-4 shrink-0" />,
-    },
-    {
       id: 'crtec_agenda',
       label: 'Publicar',
       icon: <Share2 className="w-4 h-4 shrink-0" />,
@@ -2086,7 +2079,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     },
     {
       id: 'dados',
-      label: 'Dados e Efetivo',
+      label: 'Configurações',
       icon: <Settings className="w-4 h-4 shrink-0" />,
     },
     {
@@ -2453,9 +2446,18 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             <SettingsAndRosterView
               settings={settings}
               roster={rosterFull}
+              service24hConfig={service24hConfig}
               unlinkedDbAccounts={unlinkedDbAccounts}
               isAdmin={viewIsAdmin}
               canManageUsers={viewIsSuperAdmin}
+              onSaveService24h={async (updated) => {
+                await saveService24hConfig(updated);
+                setService24hConfig(updated);
+                await logChange(
+                  'servico24h',
+                  `Atualizou parâmetros do Serviço de 24h (Seg-Qui: ${updated.chSegQui}h, Sex: ${updated.chSex}h, Máx. serviços: ${updated.maxSvc}).`
+                );
+              }}
               onSaveSettings={async (updated) => {
                 const prev = settings;
                 await saveGlobalSettings(updated);
@@ -2602,19 +2604,6 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               error={logsError}
               prunedCount={prunedLogsCount}
               onRefresh={loadAuditLogs}
-            />
-          ) : activeTab === 'servico24h' ? (
-            <Service24hView
-              config={service24hConfig}
-              isAdmin={viewIsAdmin}
-              onSave={async (updated) => {
-                await saveService24hConfig(updated);
-                setService24hConfig(updated);
-                await logChange(
-                  'servico24h',
-                  `Atualizou parâmetros do Serviço de 24h (Seg-Qui: ${updated.chSegQui}h, Sex: ${updated.chSex}h, Máx. serviços: ${updated.maxSvc}).`
-                );
-              }}
             />
           ) : activeTab === 'indisponibilidades' ? (
             <UnavailabilitiesView
