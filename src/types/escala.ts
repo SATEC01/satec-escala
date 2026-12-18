@@ -89,6 +89,9 @@ export interface MonthlySchedule {
   notes: string;
   baseShifts?: number;
   unavailPerShift?: number;
+  publishedAt?: string;
+  publishedBy?: string;
+  updatedAt?: unknown;
   updatedBy: string;
 }
 

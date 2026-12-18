@@ -21,13 +21,11 @@ import type {
 } from '../../types/escala';
 import {
   formatIsoDate,
-  getBrazilHolidayName,
-  getWeekdayShortPt,
   isUnavailabilityActive,
-  isWeekendDay,
   MONTH_NAMES_PT,
 } from '../../lib/scheduleEngine';
 import { PermutaImpactStrip } from './PermutaImpactStrip';
+import { SupervisionCalendarCard } from './SupervisionCalendarCard';
 
 interface AdminHomeViewProps {
   member: RosterFull | null;
@@ -78,15 +76,6 @@ function getTodayIsoLocal(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
-}
-
-function addDaysIso(isoDate: string, offsetDays: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
-  const ny = dt.getUTCFullYear();
-  const nm = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const nd = String(dt.getUTCDate()).padStart(2, '0');
-  return `${ny}-${nm}-${nd}`;
 }
 
 function formatDateBr(iso: string): string {
@@ -269,26 +258,6 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
     [dayLookup, todayIso]
   );
 
-  const nextSevenDays = useMemo(() => {
-    const items = Array.from({ length: 7 }, (_, idx) => {
-      const iso = addDaysIso(todayIso, idx);
-      const [y, m, d] = iso.split('-').map(Number);
-      const entry = dayLookup.get(iso) || null;
-      return {
-        iso,
-        day: d,
-        month: m,
-        year: y,
-        isToday: idx === 0,
-        weekday: getWeekdayShortPt(y, m, d),
-        isWeekend: isWeekendDay(y, m, d),
-        holidayName: getBrazilHolidayName(y, m, d),
-        entry,
-      };
-    });
-    return items.some((i) => i.entry !== null) ? items : [];
-  }, [dayLookup, todayIso]);
-
   const activeMonths = useMemo(() => {
     const sorted = [...months].sort((a, b) =>
       a.monthKey.localeCompare(b.monthKey)
@@ -462,89 +431,14 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         </button>
       </section>
 
-      {/* Próximos 7 dias de plantão (quando houver escala cobrindo a semana atual) */}
-      {nextSevenDays.length > 0 && (
-        <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <CalendarDays
-                className="w-4 h-4 text-teal-700 shrink-0"
-                aria-hidden="true"
-              />
-              <h2 className="text-sm font-semibold text-slate-900">
-                Plantões dos próximos 7 dias
-              </h2>
-            </div>
-            <span className="text-xs text-slate-500 tabular-nums">
-              Turno {settings.turnoInicio} · {settings.turnoDuracaoHrs}h
-            </span>
-          </div>
-
-          <div className="p-5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-              {nextSevenDays.map((item) => {
-                const dayStr = String(item.day).padStart(2, '0');
-                const isSpecial = item.isWeekend || Boolean(item.holidayName);
-                const leg = item.entry?.turno1 || '';
-                const hasGap = Boolean(item.entry && !leg);
-
-                return (
-                  <button
-                    key={item.iso}
-                    type="button"
-                    disabled={!item.entry}
-                    onClick={() =>
-                      item.entry && onOpenScheduleMonth(item.entry.monthKey)
-                    }
-                    title={
-                      item.holidayName
-                        ? `${item.weekday} ${dayStr} — ${item.holidayName}`
-                        : `${item.weekday} ${dayStr}`
-                    }
-                    className={`px-3 py-2.5 rounded-lg border text-center transition-colors flex flex-col items-center justify-center ${
-                      !item.entry
-                        ? 'border-slate-100 bg-slate-50/40 text-slate-400 cursor-default'
-                        : hasGap
-                        ? 'border-red-200 bg-red-50/60 text-red-900 cursor-pointer'
-                        : isSpecial
-                        ? item.isToday
-                          ? 'border-rose-500 bg-rose-50 text-rose-950 cursor-pointer'
-                          : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:border-rose-300 cursor-pointer'
-                        : item.isToday
-                        ? 'border-teal-600 bg-teal-50/80 text-teal-950 cursor-pointer'
-                        : 'border-slate-200 bg-slate-50/50 text-slate-900 hover:border-slate-300 cursor-pointer'
-                    }`}
-                  >
-                    <span
-                      className={`text-[10px] font-semibold tracking-wide leading-none ${
-                        isSpecial
-                          ? 'text-rose-700'
-                          : item.isToday
-                          ? 'text-teal-700'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {item.isToday ? 'HOJE' : item.weekday} {dayStr}
-                    </span>
-                    <span
-                      className={`mt-1.5 text-sm font-bold font-mono leading-none ${
-                        hasGap ? 'text-red-600' : ''
-                      }`}
-                    >
-                      {leg || '—'}
-                    </span>
-                    {item.entry?.turno2 && (
-                      <span className="mt-1 text-[10px] font-mono text-teal-700 leading-none">
-                        + {item.entry.turno2}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-      )}
+      {/* Supervisão (ontem + próximos dias + calendário mensal expansível) */}
+      <SupervisionCalendarCard
+        months={months}
+        roster={roster}
+        settings={settings}
+        viewerLegenda={myLeg}
+        onOpenScheduleMonth={onOpenScheduleMonth}
+      />
 
       {/* Avisos de permutas já efetivadas aguardando Ciente do admin envolvido */}
       {pendingCientePermutas.length > 0 && (

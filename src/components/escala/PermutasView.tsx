@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -26,6 +26,7 @@ import { PermutaImpactStrip } from './PermutaImpactStrip';
 
 interface PermutasViewProps {
   months: MonthlySchedule[];
+  selectedMonthKey: string;
   roster: RosterFull[];
   unavailabilities: UnavailabilityRecord[];
   permutas: PermutaRecord[];
@@ -108,6 +109,7 @@ function formatDaySelectLabel(day: number, month: number, weekday: string): stri
 
 export const PermutasView: React.FC<PermutasViewProps> = ({
   months,
+  selectedMonthKey,
   roster,
   unavailabilities,
   permutas,
@@ -150,11 +152,15 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     return fallbackName || clean;
   };
 
-  // All non-archived shifts from today onwards
+  // All non-archived shifts from today onwards within the selected month
   const allUpcomingShifts = useMemo(() => {
     const list: ShiftOption[] = [];
     const sortedMonths = [...months]
-      .filter((m) => m.status !== 'archived')
+      .filter(
+        (m) =>
+          m.status !== 'archived' &&
+          (!selectedMonthKey || m.monthKey === selectedMonthKey)
+      )
       .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
 
     for (const m of sortedMonths) {
@@ -186,7 +192,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
       }
     }
     return list;
-  }, [months, todayIso]);
+  }, [months, selectedMonthKey, todayIso]);
 
   // Supervisors who have at least one upcoming shift (today onwards)
   const scheduledLegendasSet = useMemo(() => {
@@ -249,6 +255,14 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     type: 'success' | 'warning' | 'error';
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    setFromShiftKey('');
+    setTargetLeg('');
+    setToShiftKey('');
+    setFormError(null);
+    setFormFeedback(null);
+  }, [selectedMonthKey]);
 
   const effectiveRequesterLeg = isExecuteMode
     ? adminRequesterLeg && scheduledLegendasSet.has(adminRequesterLeg)
@@ -704,7 +718,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
           {!canUseForm ? (
             <p className="text-slate-500">
               {isExecuteMode
-                ? 'Nenhum serviço futuro encontrado nas escalas ativas para efetuar permutas.'
+                ? 'Nenhum serviço futuro encontrado no mês selecionado para efetuar permutas.'
                 : 'Sua conta não possui legenda de supervisor de serviço vinculada para solicitar permutas.'}
             </p>
           ) : (
@@ -775,7 +789,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                   >
                     <option value="">
                       {requesterShifts.length === 0
-                        ? 'Sem serviços futuros'
+                        ? 'Sem serviços neste mês'
                         : 'Selecione o dia...'}
                     </option>
                     {requesterShifts.map((s) => (

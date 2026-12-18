@@ -658,6 +658,15 @@ export async function fetchAllMonths(): Promise<MonthlySchedule[]> {
           data.unavailPerShift === 4 || data.unavailPerShift === 5
             ? data.unavailPerShift
             : undefined,
+        publishedAt:
+          typeof data.publishedAt === 'string' && data.publishedAt
+            ? data.publishedAt
+            : undefined,
+        publishedBy:
+          typeof data.publishedBy === 'string' && data.publishedBy
+            ? data.publishedBy
+            : undefined,
+        updatedAt: data.updatedAt ?? undefined,
         updatedBy: String(data.updatedBy || ''),
       };
     });
@@ -670,30 +679,54 @@ export async function saveMonthlySchedule(
   schedule: MonthlySchedule
 ): Promise<void> {
   const path = `months/${schedule.monthKey}`;
+  const basePayload = {
+    monthKey: schedule.monthKey,
+    year: Number(schedule.year),
+    month: Number(schedule.month),
+    daysInMonth: Number(schedule.daysInMonth),
+    status: schedule.status,
+    days: schedule.days.slice(0, 31),
+    quotas: schedule.quotas.slice(0, 30),
+    hasOriginalSnapshot: Boolean(schedule.hasOriginalSnapshot),
+    originalDays: schedule.originalDays.slice(0, 31),
+    notes: (schedule.notes || '').slice(0, 2000),
+    baseShifts: Math.min(
+      31,
+      Math.max(0, Math.round(Number(schedule.baseShifts ?? 0)))
+    ),
+    unavailPerShift: schedule.unavailPerShift === 4 ? 4 : 5,
+    updatedAt: serverTimestamp(),
+    updatedBy: (auth.currentUser?.email || schedule.updatedBy || '').slice(
+      0,
+      200
+    ),
+  };
+
+  const hasPublishMeta = Boolean(schedule.publishedAt || schedule.publishedBy);
+  const fullPayload = hasPublishMeta
+    ? {
+        ...basePayload,
+        ...(schedule.publishedAt
+          ? { publishedAt: String(schedule.publishedAt).slice(0, 40) }
+          : {}),
+        ...(schedule.publishedBy
+          ? { publishedBy: String(schedule.publishedBy).slice(0, 200) }
+          : {}),
+      }
+    : basePayload;
+
   try {
-    await setDoc(doc(db, 'months', schedule.monthKey), {
-      monthKey: schedule.monthKey,
-      year: Number(schedule.year),
-      month: Number(schedule.month),
-      daysInMonth: Number(schedule.daysInMonth),
-      status: schedule.status,
-      days: schedule.days.slice(0, 31),
-      quotas: schedule.quotas.slice(0, 30),
-      hasOriginalSnapshot: Boolean(schedule.hasOriginalSnapshot),
-      originalDays: schedule.originalDays.slice(0, 31),
-      notes: (schedule.notes || '').slice(0, 2000),
-      baseShifts: Math.min(
-        31,
-        Math.max(0, Math.round(Number(schedule.baseShifts ?? 0)))
-      ),
-      unavailPerShift: schedule.unavailPerShift === 4 ? 4 : 5,
-      updatedAt: serverTimestamp(),
-      updatedBy: (auth.currentUser?.email || schedule.updatedBy || '').slice(
-        0,
-        200
-      ),
-    });
+    await setDoc(doc(db, 'months', schedule.monthKey), fullPayload);
   } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (hasPublishMeta && code === 'permission-denied') {
+      try {
+        await setDoc(doc(db, 'months', schedule.monthKey), basePayload);
+        return;
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }

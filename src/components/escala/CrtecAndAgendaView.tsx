@@ -5,11 +5,13 @@ import {
   Calendar,
   Download,
   AlertCircle,
+  AlertTriangle,
   Loader2,
   CheckCircle2,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
+  AuditLogEntry,
   GlobalSettings,
   MonthlySchedule,
   RosterFull,
@@ -33,6 +35,8 @@ interface CrtecAndAgendaViewProps {
   roster: RosterFull[];
   settings: GlobalSettings;
   unavailabilities: UnavailabilityRecord[];
+  auditLogs: AuditLogEntry[];
+  currentUserLabel: string;
   isAdmin: boolean;
   workspaceToken: string | null;
   onRequestWorkspaceToken: () => Promise<string>;
@@ -42,11 +46,50 @@ interface CrtecAndAgendaViewProps {
   ) => Promise<void>;
 }
 
+function formatPublishTimestamp(val: unknown): string | null {
+  if (!val) return null;
+  let date: Date | null = null;
+  if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
+    date = (val as { toDate: () => Date }).toDate();
+  } else if (typeof (val as { seconds?: number }).seconds === 'number') {
+    date = new Date((val as { seconds: number }).seconds * 1000);
+  } else if (val instanceof Date) {
+    date = val;
+  } else if (typeof val === 'string' || typeof val === 'number') {
+    const parsed = new Date(val);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  }
+  if (!date || Number.isNaN(date.getTime())) return null;
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} às ${hh}:${min}`;
+}
+
+function resolvePublisherLabel(raw: string | undefined, roster: RosterFull[]): string | null {
+  const cleaned = (raw || '').trim();
+  if (!cleaned) return null;
+  if (cleaned.includes('@')) {
+    const lower = cleaned.toLowerCase();
+    const matched = roster.find((m) => (m.email || '').trim().toLowerCase() === lower);
+    if (matched) {
+      const formatted = `${matched.grad} ${matched.nomeGuerra}`.trim();
+      if (formatted) return formatted;
+    }
+    return lower.split('@')[0] || cleaned;
+  }
+  return cleaned;
+}
+
 export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
   schedule,
   roster,
   settings,
   unavailabilities,
+  auditLogs,
+  currentUserLabel,
   isAdmin,
   workspaceToken,
   onRequestWorkspaceToken,
@@ -66,6 +109,43 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
   const [publishResult, setPublishResult] =
     useState<PublishAgendaResult | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
+
+  const isAlreadyPublished =
+    schedule.status === 'published' ||
+    (schedule.status === 'archived' && schedule.hasOriginalSnapshot) ||
+    Boolean(schedule.publishedAt);
+
+  const publishInfo = useMemo(() => {
+    if (!isAlreadyPublished) return null;
+
+    const monthLabel = `${MONTH_NAMES_PT[schedule.month - 1]}/${schedule.year}`.toLowerCase();
+    const matchingPublishLog = auditLogs.find((entry) => {
+      if (entry.category !== 'agenda') return false;
+      const msg = entry.message.toLowerCase();
+      return (
+        msg.includes(monthLabel) &&
+        (msg.includes('publicou a escala') || msg.includes('republicou a escala'))
+      );
+    });
+
+    const dateFormatted =
+      formatPublishTimestamp(schedule.publishedAt) ||
+      formatPublishTimestamp(matchingPublishLog?.createdAt) ||
+      formatPublishTimestamp(schedule.updatedAt);
+
+    const byFormatted =
+      resolvePublisherLabel(schedule.publishedBy, roster) ||
+      resolvePublisherLabel(
+        matchingPublishLog?.userName || matchingPublishLog?.userEmail,
+        roster
+      ) ||
+      resolvePublisherLabel(schedule.updatedBy, roster);
+
+    return {
+      dateFormatted,
+      byFormatted,
+    };
+  }, [isAlreadyPublished, schedule, auditLogs, roster]);
 
   const crtecRows = useMemo(
     () => buildCrtecRows(schedule, settings, roster, unavailabilities),
@@ -99,16 +179,19 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
 
   const finalizePublishedSchedule = async (result: PublishAgendaResult) => {
     if (result.createdConvite + result.createdEscala > 0) {
+      const actionVerb = isAlreadyPublished ? 'Republicou' : 'Publicou';
       await onSaveSchedule(
         {
           ...schedule,
           status: schedule.status === 'archived' ? 'archived' : 'published',
           hasOriginalSnapshot: true,
           originalDays: schedule.days.map((d) => ({ ...d })),
+          publishedAt: new Date().toISOString(),
+          publishedBy: currentUserLabel,
         },
         {
           category: 'agenda',
-          message: `Publicou a escala de ${MONTH_NAMES_PT[schedule.month - 1]}/${schedule.year} no Google Calendar (Convite: +${result.createdConvite}/-${result.deletedConvite}, Escala: +${result.createdEscala}/-${result.deletedEscala}).`,
+          message: `${actionVerb} a escala de ${MONTH_NAMES_PT[schedule.month - 1]}/${schedule.year} no Google Calendar (Convite: +${result.createdConvite}/-${result.deletedConvite}, Escala: +${result.createdEscala}/-${result.deletedEscala}).`,
         }
       );
     }
@@ -221,7 +304,11 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
               >
                 <Calendar className="w-3.5 h-3.5" />
-                <span>Publicar no Google Calendar</span>
+                <span>
+                  {isAlreadyPublished
+                    ? 'Republicar no Google Calendar'
+                    : 'Publicar no Google Calendar'}
+                </span>
               </button>
             )}
           </div>
@@ -349,7 +436,11 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
                 aria-label="Agendas de destino"
                 className="px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white"
               >
-                <option value="both">Publicar nas duas agendas</option>
+                <option value="both">
+                  {isAlreadyPublished
+                    ? 'Republicar nas duas agendas'
+                    : 'Publicar nas duas agendas'}
+                </option>
                 <option value="convite">
                   Somente Agenda Convite (com e-mail)
                 </option>
@@ -361,7 +452,12 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
           {isPublishing && (
             <div className="p-4 rounded-xl border border-teal-200 bg-teal-50 text-teal-900 text-xs flex items-center gap-2.5">
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              <span>{publishProgress || 'Publicando eventos...'}</span>
+              <span>
+                {publishProgress ||
+                  (isAlreadyPublished
+                    ? 'Republicando eventos...'
+                    : 'Publicando eventos...')}
+              </span>
             </div>
           )}
 
@@ -460,7 +556,9 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
             <h3 className="text-base font-bold text-slate-900">
-              Confirmar publicação no Google Calendar
+              {isAlreadyPublished
+                ? 'Confirmar republicação no Google Calendar'
+                : 'Confirmar publicação no Google Calendar'}
             </h3>
             <div className="rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2.5 flex items-center justify-between gap-3">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-teal-800">
@@ -470,6 +568,44 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
                 {MONTH_NAMES_PT[schedule.month - 1]} / {schedule.year}
               </span>
             </div>
+            {isAlreadyPublished && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="leading-relaxed">
+                  {publishInfo?.dateFormatted && publishInfo?.byFormatted ? (
+                    <>
+                      Escala já publicada em{' '}
+                      <strong className="tabular-nums font-semibold">
+                        {publishInfo.dateFormatted}
+                      </strong>{' '}
+                      por{' '}
+                      <strong className="font-semibold">
+                        {publishInfo.byFormatted}
+                      </strong>
+                      .
+                    </>
+                  ) : publishInfo?.dateFormatted ? (
+                    <>
+                      Escala já publicada em{' '}
+                      <strong className="tabular-nums font-semibold">
+                        {publishInfo.dateFormatted}
+                      </strong>
+                      .
+                    </>
+                  ) : publishInfo?.byFormatted ? (
+                    <>
+                      Escala já publicada por{' '}
+                      <strong className="font-semibold">
+                        {publishInfo.byFormatted}
+                      </strong>
+                      .
+                    </>
+                  ) : (
+                    <>Escala já publicada anteriormente.</>
+                  )}
+                </div>
+              </div>
+            )}
             <p className="text-xs text-slate-600 leading-relaxed">
               Esta ação removerá os eventos existentes de{' '}
               <strong className="text-slate-900">
@@ -499,7 +635,9 @@ export const CrtecAndAgendaView: React.FC<CrtecAndAgendaViewProps> = ({
                 onClick={handleConfirmPublish}
                 className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
               >
-                Confirmar e publicar
+                {isAlreadyPublished
+                  ? 'Confirmar e republicar'
+                  : 'Confirmar e publicar'}
               </button>
             </div>
           </div>

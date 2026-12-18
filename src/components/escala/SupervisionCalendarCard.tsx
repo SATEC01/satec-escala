@@ -1,0 +1,791 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+} from 'lucide-react';
+import type {
+  GlobalSettings,
+  MonthlySchedule,
+  RosterMember,
+} from '../../types/escala';
+import {
+  addDaysIso,
+  formatIsoDate,
+  getAdjacentMonthKey,
+  getBrazilHolidayName,
+  getDaysInMonth,
+  getWeekdayNumber,
+  getWeekdayShortPt,
+  isWeekendDay,
+  MONTH_NAMES_PT,
+} from '../../lib/scheduleEngine';
+
+interface SupervisionCalendarCardProps {
+  months: MonthlySchedule[];
+  roster: RosterMember[];
+  settings: GlobalSettings;
+  viewerLegenda?: string;
+  onOpenScheduleMonth?: (monthKey: string) => void;
+}
+
+const WEEKDAY_HEADERS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+const MONTH_SHORT_CAP_PT = [
+  'Jan',
+  'Fev',
+  'Mar',
+  'Abr',
+  'Mai',
+  'Jun',
+  'Jul',
+  'Ago',
+  'Set',
+  'Out',
+  'Nov',
+  'Dez',
+];
+
+function getTodayIsoLocal(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseMonthKey(key: string): { year: number; month: number } {
+  const [y, m] = key.split('-').map(Number);
+  return {
+    year: y || new Date().getFullYear(),
+    month: m || new Date().getMonth() + 1,
+  };
+}
+
+function formatDateBr(iso: string): string {
+  const p = iso.split('-');
+  return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : iso;
+}
+
+function formatMonthChip(month: number, year: number): string {
+  const mon = MONTH_SHORT_CAP_PT[month - 1] || String(month).padStart(2, '0');
+  return `${mon}/${String(year).slice(-2)}`;
+}
+
+export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = ({
+  months,
+  roster,
+  settings,
+  viewerLegenda = '',
+  onOpenScheduleMonth,
+}) => {
+  const todayIso = useMemo(() => getTodayIsoLocal(), []);
+  const currentMonthKey = todayIso.slice(0, 7);
+  const myLeg = viewerLegenda.trim().toUpperCase();
+
+  const sortedMonths = useMemo(
+    () => [...months].sort((a, b) => a.monthKey.localeCompare(b.monthKey)),
+    [months]
+  );
+
+  const monthByKey = useMemo(() => {
+    const map = new Map<string, MonthlySchedule>();
+    for (const m of sortedMonths) {
+      map.set(m.monthKey, m);
+    }
+    return map;
+  }, [sortedMonths]);
+
+  const initialCalendarMonthKey = useMemo(() => {
+    if (monthByKey.has(currentMonthKey)) return currentMonthKey;
+    const futureMonth = sortedMonths.find((m) => m.monthKey >= currentMonthKey);
+    if (futureMonth) return futureMonth.monthKey;
+    return sortedMonths[sortedMonths.length - 1]?.monthKey || currentMonthKey;
+  }, [monthByKey, sortedMonths, currentMonthKey]);
+
+  const [expanded, setExpanded] = useState(false);
+  const [activeMonthKey, setActiveMonthKey] = useState<string>(
+    initialCalendarMonthKey
+  );
+  const [selectedIso, setSelectedIso] = useState<string>(todayIso);
+
+  // Horizontal swipe / drag state for month navigation
+  const [dragOffsetX, setDragOffsetX] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    pointerId: number | null;
+    lockedAxis: 'none' | 'x' | 'y';
+    moved: boolean;
+  }>({
+    startX: 0,
+    startY: 0,
+    pointerId: null,
+    lockedAxis: 'none',
+    moved: false,
+  });
+
+  const rosterByLegenda = useMemo(() => {
+    const map = new Map<string, RosterMember>();
+    for (const r of roster) {
+      const leg = r.legenda.trim().toUpperCase();
+      if (leg) map.set(leg, r);
+    }
+    return map;
+  }, [roster]);
+
+  const formatSupervisorFull = (leg: string) => {
+    const clean = leg.trim().toUpperCase();
+    if (!clean) return '';
+    const member = rosterByLegenda.get(clean);
+    if (!member) return clean;
+    return `${member.grad} ${member.nomeGuerra}`.trim();
+  };
+
+  const dayLookup = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        monthKey: string;
+        year: number;
+        month: number;
+        day: number;
+        turno1: string;
+        turno2: string;
+        status: MonthlySchedule['status'];
+      }
+    >();
+    for (const m of sortedMonths) {
+      for (const row of m.days) {
+        const iso = formatIsoDate(m.year, m.month, row.day);
+        map.set(iso, {
+          monthKey: m.monthKey,
+          year: m.year,
+          month: m.month,
+          day: row.day,
+          turno1: row.turno1.trim().toUpperCase(),
+          turno2: row.turno2.trim().toUpperCase(),
+          status: m.status,
+        });
+      }
+    }
+    return map;
+  }, [sortedMonths]);
+
+  // Strip: starts yesterday (-1) + today (0) + next 6 days (+1..+6) = 8 balanced tiles
+  const stripDays = useMemo(() => {
+    return Array.from({ length: 8 }, (_, idx) => {
+      const offset = idx - 1; // -1 (ontem), 0 (hoje), +1..+6
+      const iso = addDaysIso(todayIso, offset);
+      const [y, m, d] = iso.split('-').map(Number);
+      const entry = dayLookup.get(iso) || null;
+      return {
+        iso,
+        offset,
+        day: d,
+        month: m,
+        year: y,
+        isYesterday: offset === -1,
+        isToday: offset === 0,
+        weekday: getWeekdayShortPt(y, m, d),
+        isWeekend: isWeekendDay(y, m, d),
+        holidayName: getBrazilHolidayName(y, m, d),
+        entry,
+      };
+    });
+  }, [dayLookup, todayIso]);
+
+  const hasAnyStripData = stripDays.some((d) => d.entry !== null);
+
+  // Expanded monthly calendar data
+  const { year: calYear, month: calMonth } = useMemo(
+    () => parseMonthKey(activeMonthKey),
+    [activeMonthKey]
+  );
+
+  const activeSchedule = monthByKey.get(activeMonthKey) || null;
+
+  const calendarCells = useMemo(() => {
+    const daysInMonth = getDaysInMonth(calYear, calMonth);
+    const leadingBlanks = getWeekdayNumber(calYear, calMonth, 1) - 1; // 0=Dom..6=Sáb
+    const cells: Array<
+      | { kind: 'blank'; key: string }
+      | {
+          kind: 'day';
+          key: string;
+          iso: string;
+          day: number;
+          weekday: string;
+          isToday: boolean;
+          isWeekend: boolean;
+          holidayName: string | null;
+          turno1: string;
+          turno2: string;
+          hasMonthSchedule: boolean;
+        }
+    > = [];
+
+    for (let i = 0; i < leadingBlanks; i++) {
+      cells.push({ kind: 'blank', key: `blank-${activeMonthKey}-${i}` });
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = formatIsoDate(calYear, calMonth, day);
+      const entry = dayLookup.get(iso) || null;
+      cells.push({
+        kind: 'day',
+        key: iso,
+        iso,
+        day,
+        weekday: getWeekdayShortPt(calYear, calMonth, day),
+        isToday: iso === todayIso,
+        isWeekend: isWeekendDay(calYear, calMonth, day),
+        holidayName: getBrazilHolidayName(calYear, calMonth, day),
+        turno1: entry?.turno1 || '',
+        turno2: entry?.turno2 || '',
+        hasMonthSchedule: Boolean(activeSchedule),
+      });
+    }
+
+    return cells;
+  }, [calYear, calMonth, activeMonthKey, dayLookup, todayIso, activeSchedule]);
+
+  const navigateMonth = (delta: -1 | 1) => {
+    const nextKey = getAdjacentMonthKey(activeMonthKey, delta);
+    setActiveMonthKey(nextKey);
+    if (nextKey === currentMonthKey) {
+      setSelectedIso(todayIso);
+    } else {
+      const { year, month } = parseMonthKey(nextKey);
+      setSelectedIso(formatIsoDate(year, month, 1));
+    }
+  };
+
+  const jumpToMonth = (monthKey: string) => {
+    setActiveMonthKey(monthKey);
+    if (monthKey === currentMonthKey) {
+      setSelectedIso(todayIso);
+    } else {
+      const { year, month } = parseMonthKey(monthKey);
+      setSelectedIso(formatIsoDate(year, month, 1));
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Only primary mouse button or touch
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      pointerId: e.pointerId,
+      lockedAxis: 'none',
+      moved: false,
+    };
+    setIsDragging(true);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragRef.current;
+    if (state.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+
+    if (state.lockedAxis === 'none') {
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        state.lockedAxis = 'x';
+        state.moved = true;
+      } else if (Math.abs(dy) > 12) {
+        state.lockedAxis = 'y';
+        return;
+      } else {
+        return;
+      }
+    }
+
+    if (state.lockedAxis === 'x') {
+      const damped = Math.max(-96, Math.min(96, dx * 0.45));
+      setDragOffsetX(damped);
+    }
+  };
+
+  const finishPointerDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragRef.current;
+    if (state.pointerId !== e.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const wasHorizontal = state.lockedAxis === 'x';
+
+    state.pointerId = null;
+    state.lockedAxis = 'none';
+    setIsDragging(false);
+    setDragOffsetX(0);
+
+    if (wasHorizontal) {
+      if (dx <= -48) {
+        navigateMonth(1);
+      } else if (dx >= 48) {
+        navigateMonth(-1);
+      }
+      // Keep moved flag briefly so trailing click on day button is ignored
+      window.setTimeout(() => {
+        dragRef.current.moved = false;
+      }, 60);
+    } else {
+      state.moved = false;
+    }
+  };
+
+  const selectedDayInfo = useMemo(() => {
+    const targetIso = selectedIso.startsWith(activeMonthKey)
+      ? selectedIso
+      : activeMonthKey === currentMonthKey
+      ? todayIso
+      : formatIsoDate(calYear, calMonth, 1);
+    const [y, m, d] = targetIso.split('-').map(Number);
+    const entry = dayLookup.get(targetIso) || null;
+    return {
+      iso: targetIso,
+      weekday: getWeekdayShortPt(y, m, d),
+      holidayName: getBrazilHolidayName(y, m, d),
+      entry,
+    };
+  }, [selectedIso, activeMonthKey, currentMonthKey, todayIso, calYear, calMonth, dayLookup]);
+
+  const handleToggleExpand = () => {
+    setExpanded((prev) => {
+      const next = !prev;
+      if (next) {
+        // Ensure we open on the current month (or closest available)
+        if (monthByKey.has(currentMonthKey)) {
+          setActiveMonthKey(currentMonthKey);
+          setSelectedIso(todayIso);
+        } else {
+          setActiveMonthKey(initialCalendarMonthKey);
+        }
+      }
+      return next;
+    });
+  };
+
+  if (months.length === 0 && !hasAnyStripData) {
+    return null;
+  }
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+      {/* Header — clickable to expand/collapse */}
+      <button
+        type="button"
+        onClick={handleToggleExpand}
+        aria-expanded={expanded}
+        className="w-full px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-2">
+          <CalendarDays
+            className="w-4 h-4 text-teal-700 shrink-0"
+            aria-hidden="true"
+          />
+          <h2 className="text-sm font-semibold text-slate-900">Supervisão</h2>
+          <span className="text-xs text-slate-400 hidden sm:inline tabular-nums">
+            · Turno {settings.turnoInicio} ({settings.turnoDuracaoHrs}h)
+          </span>
+        </div>
+
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 whitespace-nowrap shrink-0">
+          <span>{expanded ? 'Recolher' : 'Calendário mensal'}</span>
+          {expanded ? (
+            <ChevronUp className="w-4 h-4" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="w-4 h-4" aria-hidden="true" />
+          )}
+        </span>
+      </button>
+
+      {!expanded ? (
+        /* Collapsed 8-day strip: yesterday -> today -> next 6 days */
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={handleToggleExpand}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleToggleExpand();
+            }
+          }}
+          aria-label="Expandir calendário mensal da Supervisão"
+          className="p-4 sm:p-5 cursor-pointer hover:bg-slate-50/40 transition-colors"
+        >
+          <div className="grid grid-cols-4 lg:grid-cols-8 gap-2">
+            {stripDays.map((item) => {
+              const dayStr = String(item.day).padStart(2, '0');
+              const isSpecial = item.isWeekend || Boolean(item.holidayName);
+              const leg = item.entry?.turno1 || '';
+              const leg2 = item.entry?.turno2 || '';
+              const hasGap = Boolean(item.entry && !leg);
+              const isMine =
+                myLeg !== '' && (leg === myLeg || leg2 === myLeg);
+
+              const supFull = leg ? formatSupervisorFull(leg) : '';
+              const titleParts = [
+                `${item.isYesterday ? 'Ontem' : item.isToday ? 'Hoje' : item.weekday} ${formatDateBr(item.iso)}`,
+                item.holidayName || '',
+                leg ? `${leg}${supFull ? ` — ${supFull}` : ''}` : 'Sem escala',
+              ].filter(Boolean);
+
+              return (
+                <div
+                  key={item.iso}
+                  title={titleParts.join(' · ')}
+                  className={`px-2 py-2.5 rounded-lg border text-center transition-colors flex flex-col items-center justify-center min-h-[60px] ${
+                    !item.entry
+                      ? 'border-slate-100 bg-slate-50/40 text-slate-400'
+                      : hasGap
+                      ? 'border-red-200 bg-red-50/60 text-red-900'
+                      : item.isToday
+                      ? isSpecial
+                        ? 'border-rose-500 bg-rose-50 text-rose-950'
+                        : 'border-teal-600 bg-teal-50/90 text-teal-950'
+                      : item.isYesterday
+                      ? isSpecial
+                        ? 'border-rose-200/70 bg-rose-50/40 text-rose-800/80'
+                        : 'border-slate-200/80 bg-slate-50/80 text-slate-600'
+                      : isMine
+                      ? 'border-teal-400 bg-teal-50/60 text-teal-950'
+                      : isSpecial
+                      ? 'border-rose-200 bg-rose-50/70 text-rose-900'
+                      : 'border-slate-200 bg-slate-50/40 text-slate-900'
+                  }`}
+                >
+                  <span
+                    className={`text-[10px] font-semibold tracking-wide leading-none font-mono tabular-nums ${
+                      item.isToday
+                        ? isSpecial
+                          ? 'text-rose-700'
+                          : 'text-teal-700'
+                        : item.isYesterday
+                        ? 'text-slate-400'
+                        : isSpecial
+                        ? 'text-rose-700'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {item.isYesterday
+                      ? `ONT ${dayStr}`
+                      : item.isToday
+                      ? `HOJE ${dayStr}`
+                      : `${item.weekday} ${dayStr}`}
+                  </span>
+                  <span
+                    className={`mt-1.5 text-sm font-bold font-mono leading-none ${
+                      hasGap ? 'text-red-600' : ''
+                    }`}
+                  >
+                    {leg || '—'}
+                  </span>
+                  {leg2 && (
+                    <span className="mt-1 text-[10px] font-mono text-teal-700 leading-none">
+                      + {leg2}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        /* Expanded swipeable monthly calendar */
+        <div className="p-4 sm:p-5 space-y-4">
+          {/* Month bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => navigateMonth(-1)}
+                aria-label="Mês anterior"
+                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              <div className="px-2 min-w-[165px] text-center">
+                <div className="text-sm font-bold text-slate-900 leading-tight">
+                  {MONTH_NAMES_PT[calMonth - 1]} {calYear}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  {!activeSchedule
+                    ? 'Escala não lançada'
+                    : activeSchedule.status === 'published'
+                    ? 'Publicada'
+                    : activeSchedule.status === 'archived'
+                    ? 'Arquivada'
+                    : 'Rascunho'}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigateMonth(1)}
+                aria-label="Próximo mês"
+                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeMonthKey !== currentMonthKey && (
+                <button
+                  type="button"
+                  onClick={() => jumpToMonth(currentMonthKey)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Hoje
+                </button>
+              )}
+
+              {sortedMonths.length > 1 && (
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {sortedMonths.slice(-5).map((m) => {
+                    const isActive = m.monthKey === activeMonthKey;
+                    return (
+                      <button
+                        key={m.monthKey}
+                        type="button"
+                        onClick={() => jumpToMonth(m.monthKey)}
+                        className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                          isActive
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {formatMonthChip(m.month, m.year)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Swipeable Calendar Grid */}
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishPointerDrag}
+            onPointerCancel={finishPointerDrag}
+            className="touch-pan-y select-none overflow-hidden"
+          >
+            <div
+              style={{
+                transform: `translate3d(${dragOffsetX}px, 0, 0)`,
+              }}
+              className={
+                isDragging
+                  ? 'will-change-transform'
+                  : 'transition-transform duration-200 ease-out will-change-transform'
+              }
+            >
+              {/* Weekday headers */}
+              <div className="grid grid-cols-7 gap-1 sm:gap-1.5 mb-1.5">
+                {WEEKDAY_HEADERS.map((wd, idx) => (
+                  <div
+                    key={wd}
+                    className={`text-center text-[11px] font-semibold py-1 ${
+                      idx === 0 || idx === 6
+                        ? 'text-rose-700'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {wd}
+                  </div>
+                ))}
+              </div>
+
+              {/* Day cells */}
+              <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+                {calendarCells.map((cell) => {
+                  if (cell.kind === 'blank') {
+                    return <div key={cell.key} className="min-h-[52px] sm:min-h-[58px]" />;
+                  }
+
+                  const dayStr = String(cell.day).padStart(2, '0');
+                  const isSpecial = cell.isWeekend || Boolean(cell.holidayName);
+                  const isMine =
+                    myLeg !== '' &&
+                    (cell.turno1 === myLeg || cell.turno2 === myLeg);
+                  const hasGap = cell.hasMonthSchedule && !cell.turno1;
+                  const isSelected = selectedDayInfo.iso === cell.iso;
+
+                  const supFull = cell.turno1
+                    ? formatSupervisorFull(cell.turno1)
+                    : '';
+                  const cellTitle = [
+                    `${cell.weekday}, ${formatDateBr(cell.iso)}`,
+                    cell.holidayName || '',
+                    cell.turno1
+                      ? `${cell.turno1}${supFull ? ` — ${supFull}` : ''}`
+                      : cell.hasMonthSchedule
+                      ? 'Sem supervisor escalado'
+                      : 'Escala não lançada',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+
+                  return (
+                    <button
+                      key={cell.key}
+                      type="button"
+                      onClick={() => {
+                        if (dragRef.current.moved) return;
+                        setSelectedIso(cell.iso);
+                      }}
+                      title={cellTitle}
+                      className={`relative min-h-[52px] sm:min-h-[58px] p-1.5 rounded-lg border flex flex-col items-center justify-between transition-colors cursor-pointer ${
+                        !cell.hasMonthSchedule
+                          ? 'border-slate-100 bg-slate-50/40 text-slate-400 hover:border-slate-200'
+                          : hasGap
+                          ? 'border-red-200 bg-red-50/60 text-red-800 hover:border-red-300'
+                          : isMine
+                          ? isSpecial
+                            ? 'border-teal-400 bg-teal-50/80 text-teal-950 hover:border-teal-500'
+                            : 'border-teal-400 bg-teal-50/80 text-teal-950 hover:border-teal-500'
+                          : isSpecial
+                          ? 'border-rose-200/80 bg-rose-50/70 text-rose-900 hover:border-rose-300'
+                          : 'border-slate-200/90 bg-white text-slate-900 hover:border-slate-300 hover:bg-slate-50/60'
+                      } ${
+                        cell.isToday
+                          ? isSpecial
+                            ? 'ring-2 ring-inset ring-rose-500'
+                            : 'ring-2 ring-inset ring-teal-600'
+                          : isSelected
+                          ? 'ring-2 ring-inset ring-slate-900/60'
+                          : ''
+                      }`}
+                    >
+                      <span
+                        className={`self-start text-[10px] sm:text-[11px] font-mono tabular-nums leading-none ${
+                          cell.isToday
+                            ? isSpecial
+                              ? 'font-bold text-rose-700'
+                              : 'font-bold text-teal-700'
+                            : isSpecial
+                            ? 'font-medium text-rose-700'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        {dayStr}
+                      </span>
+
+                      <span
+                        className={`text-sm sm:text-base font-bold font-mono leading-none my-auto ${
+                          hasGap
+                            ? 'text-red-500'
+                            : !cell.hasMonthSchedule
+                            ? 'text-slate-300'
+                            : ''
+                        }`}
+                      >
+                        {cell.turno1 || '—'}
+                      </span>
+
+                      {cell.turno2 ? (
+                        <span className="text-[9px] font-mono font-semibold text-teal-700 leading-none">
+                          +{cell.turno2}
+                        </span>
+                      ) : (
+                        <span className="h-[9px]" aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Selected day details + open full month link */}
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                {selectedDayInfo.weekday}, {formatDateBr(selectedDayInfo.iso)}
+              </span>
+              {selectedDayInfo.holidayName && (
+                <span className="text-rose-700 font-medium">
+                  · {selectedDayInfo.holidayName}
+                </span>
+              )}
+              <span aria-hidden="true" className="text-slate-300">
+                ·
+              </span>
+              {selectedDayInfo.entry?.turno1 ? (
+                <span>
+                  <strong className="font-mono text-slate-900">
+                    {selectedDayInfo.entry.turno1}
+                  </strong>
+                  {formatSupervisorFull(selectedDayInfo.entry.turno1) && (
+                    <span className="text-slate-600">
+                      {' '}
+                      — {formatSupervisorFull(selectedDayInfo.entry.turno1)}
+                    </span>
+                  )}
+                  {selectedDayInfo.entry.turno2 && (
+                    <span className="text-teal-700 font-medium">
+                      {' '}
+                      + {selectedDayInfo.entry.turno2}
+                      {formatSupervisorFull(selectedDayInfo.entry.turno2)
+                        ? ` (${formatSupervisorFull(
+                            selectedDayInfo.entry.turno2
+                          )})`
+                        : ''}
+                    </span>
+                  )}
+                </span>
+              ) : selectedDayInfo.entry ? (
+                <span className="text-red-700">Sem supervisor escalado</span>
+              ) : (
+                <span className="text-slate-500">Escala ainda não lançada</span>
+              )}
+            </div>
+
+            {activeSchedule && onOpenScheduleMonth && (
+              <button
+                type="button"
+                onClick={() => onOpenScheduleMonth(activeSchedule.monthKey)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>Abrir escala de {formatMonthChip(calMonth, calYear)}</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          {/* Subtle legend & swipe hint */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span>Arraste para o lado para navegar pelos meses</span>
+            <div className="flex flex-wrap items-center gap-3 text-slate-500">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm border-2 border-teal-600 inline-block" />
+                <span>Hoje</span>
+              </span>
+              {myLeg && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-teal-100 border border-teal-400 inline-block" />
+                  <span>Meu serviço ({myLeg})</span>
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-rose-50 border border-rose-300 inline-block" />
+                <span>Fim de semana / feriado</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

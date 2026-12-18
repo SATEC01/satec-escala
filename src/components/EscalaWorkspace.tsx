@@ -18,6 +18,7 @@ import {
   DatabaseZap,
   Clock,
   ScrollText,
+  Eye,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
@@ -171,6 +172,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const selectedMonthKeyRef = useRef<string>('');
   const pendingMonthOnPopRef = useRef<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [simulatedMemberId, setSimulatedMemberId] = useState<string>('');
 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
@@ -651,10 +653,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'logs' && roleInfo?.isSuperAdmin) {
+    if (
+      (activeTab === 'logs' ||
+        (activeTab === 'crtec_agenda' && auditLogs.length === 0)) &&
+      roleInfo?.isSuperAdmin
+    ) {
       void loadAuditLogs();
     }
-  }, [activeTab, roleInfo?.isSuperAdmin, loadAuditLogs]);
+  }, [activeTab, roleInfo?.isSuperAdmin, auditLogs.length, loadAuditLogs]);
 
   const refreshRosterQuietly = useCallback(async () => {
     const [resolved, loadedRoster, privMap, teamRolesMap] = await Promise.all([
@@ -747,6 +753,29 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     return months.find((m) => m.monthKey === prevKey) || null;
   }, [months, currentSchedule]);
 
+  const isAiStudioConsoleEnv =
+    typeof window !== 'undefined' &&
+    (import.meta.env.DEV ||
+      /^ais-dev-.+\.run\.app$/i.test(window.location.hostname) ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1');
+
+  const canSimulateUser = isAiStudioConsoleEnv && Boolean(roleInfo?.isSuperAdmin);
+
+  const simulatedMember = useMemo(() => {
+    if (!canSimulateUser || !simulatedMemberId) return null;
+    return rosterFull.find((m) => m.id === simulatedMemberId) || null;
+  }, [canSimulateUser, simulatedMemberId, rosterFull]);
+
+  const simulatedLabel = useMemo(() => {
+    if (!simulatedMember) return '';
+    return (
+      `${simulatedMember.grad} ${simulatedMember.nomeGuerra}`.trim() ||
+      simulatedMember.legenda ||
+      'Supervisor'
+    );
+  }, [simulatedMember]);
+
   const currentUserLabel = useMemo(() => {
     const emailLower = (user.email || '').trim().toLowerCase();
     const matched = rosterFull.find(
@@ -758,6 +787,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
     return emailLower.split('@')[0] || user.displayName || 'Usuário';
   }, [rosterFull, user.email, user.displayName]);
+
+  const activeActorLabel = simulatedMember ? simulatedLabel : currentUserLabel;
 
   const handleNotificationNavigateTab = useCallback(
     (tab: string) => {
@@ -785,15 +816,18 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
   const logChange = useCallback(
     async (category: AuditLogCategory, message: string) => {
+      const simTag = simulatedMember
+        ? ` [Simulação AI Studio como ${simulatedLabel}]`
+        : '';
       await recordAuditLog({
         uid: user.uid,
         userEmail: user.email || '',
         userName: currentUserLabel,
         category,
-        message,
+        message: `${message}${simTag}`.slice(0, 595),
       });
     },
-    [user.uid, user.email, currentUserLabel]
+    [user.uid, user.email, currentUserLabel, simulatedMember, simulatedLabel]
   );
 
   const formatBrDate = (iso: string) => {
@@ -822,18 +856,23 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     auditInfo?: { category: AuditLogCategory; message: string }
   ) => {
     await saveMonthlySchedule(updated);
+    const savedLocal: MonthlySchedule = {
+      ...updated,
+      updatedAt: new Date(),
+      updatedBy: user.email || updated.updatedBy,
+    };
     setMonths((prev) => {
-      const exists = prev.some((m) => m.monthKey === updated.monthKey);
+      const exists = prev.some((m) => m.monthKey === savedLocal.monthKey);
       const next = exists
-        ? prev.map((m) => (m.monthKey === updated.monthKey ? updated : m))
-        : [...prev, updated];
+        ? prev.map((m) => (m.monthKey === savedLocal.monthKey ? savedLocal : m))
+        : [...prev, savedLocal];
       return next.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
     });
-    setSelectedMonthKey(updated.monthKey);
+    setSelectedMonthKey(savedLocal.monthKey);
     await logChange(
       auditInfo?.category || 'escala',
       auditInfo?.message ||
-        `Atualizou a escala de ${MONTH_NAMES_PT[updated.month - 1]}/${updated.year}.`
+        `Atualizou a escala de ${MONTH_NAMES_PT[savedLocal.month - 1]}/${savedLocal.year}.`
     );
   };
 
@@ -1272,7 +1311,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       throw new Error('A troca casada só pode ser feita dentro do mesmo mês.');
     }
 
-    const isAdminExec = Boolean(roleInfo?.isAdmin) && payload.mode === 'execute';
+    const isAdminExec = Boolean(viewIsAdmin) && payload.mode === 'execute';
     const reqLeg = isAdminExec
       ? payload.requesterLegenda.trim().toUpperCase()
       : (effectiveUserLegenda || payload.requesterLegenda).trim().toUpperCase();
@@ -1285,7 +1324,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     );
     const reqName = reqMember
       ? `${reqMember.grad} ${reqMember.nomeGuerra}`.trim()
-      : currentUserLabel;
+      : activeActorLabel;
     const reqEmail = reqMember?.email || (isAdminExec ? '' : user.email || '');
     const tgtName = tgtMember
       ? `${tgtMember.grad} ${tgtMember.nomeGuerra}`.trim()
@@ -1462,7 +1501,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     await updatePermutaRecord(item.id, {
       status: 'approved',
       respondedByUid: user.uid,
-      respondedByName: currentUserLabel,
+      respondedByName: activeActorLabel,
       respondedByRole,
       calendarSyncStatus: needsCalendarSync ? 'pending' : 'not_needed',
       calendarSyncNote: '',
@@ -1507,7 +1546,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     await updatePermutaRecord(item.id, {
       status: 'rejected',
       respondedByUid: user.uid,
-      respondedByName: currentUserLabel,
+      respondedByName: activeActorLabel,
       respondedByRole,
     });
 
@@ -1552,14 +1591,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
   const handleCancelPermuta = async (item: PermutaRecord) => {
     const isRequester =
-      item.requesterUid === user.uid ||
+      (!simulatedMember && item.requesterUid === user.uid) ||
       (effectiveUserLegenda !== '' &&
         effectiveUserLegenda === item.requesterLegenda.trim().toUpperCase());
 
     await updatePermutaRecord(item.id, {
       status: 'cancelled',
       respondedByUid: user.uid,
-      respondedByName: currentUserLabel,
+      respondedByName: activeActorLabel,
       respondedByRole: isRequester ? '' : 'admin',
     });
 
@@ -1932,26 +1971,41 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   }
 
   const userEmailLower = (user.email || '').trim().toLowerCase();
-  const currentUserMember =
+  const realUserMember =
     rosterFull.find((m) => m.email.trim().toLowerCase() === userEmailLower) ||
     null;
-  const effectiveUserLegenda = (
+  const realUserLegenda = (
     roleInfo.legenda ||
-    currentUserMember?.legenda ||
+    realUserMember?.legenda ||
     ''
   )
     .trim()
     .toUpperCase();
+
+  const currentUserMember = simulatedMember || realUserMember;
+  const effectiveUserLegenda = simulatedMember
+    ? simulatedMember.legenda.trim().toUpperCase()
+    : realUserLegenda;
+  const viewIsSuperAdmin = simulatedMember
+    ? Boolean(simulatedMember.admin)
+    : roleInfo.isSuperAdmin;
+  const viewIsAdmin = simulatedMember
+    ? simulatedMember.role === 'admin' || Boolean(simulatedMember.admin)
+    : roleInfo.isAdmin;
+  const viewUserUid = simulatedMember ? `sim:${simulatedMember.id}` : user.uid;
+  const viewDisplayName = simulatedMember
+    ? simulatedLabel
+    : user.displayName || '';
   const isDutySupervisor = Boolean(
     effectiveUserLegenda &&
       (currentUserMember ? currentUserMember.sup !== false : true)
   );
 
-  const hasHomeTab = isDutySupervisor || roleInfo.isAdmin;
+  const hasHomeTab = isDutySupervisor || viewIsAdmin;
 
   const pendingPermutasBadgeCount = permutas.filter((p) => {
     if (p.status === 'pending') {
-      if (roleInfo.isAdmin) return true;
+      if (viewIsAdmin) return true;
       return effectiveUserLegenda !== '' && p.targetLegenda === effectiveUserLegenda;
     }
     if (
@@ -1967,14 +2021,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     if (
       p.status === 'approved' &&
       (p.calendarSyncStatus === 'pending' || p.calendarSyncStatus === 'failed') &&
-      (roleInfo.isAdmin || p.respondedByUid === user.uid)
+      (viewIsAdmin || p.respondedByUid === viewUserUid)
     ) {
       return true;
     }
     return false;
   }).length;
 
-  const isMasterUser = isBootstrapAdminEmail(user.email);
+  const isMasterUser = !simulatedMember && isBootstrapAdminEmail(user.email);
 
   const navItems: Array<{
     id: SectionTab;
@@ -2045,8 +2099,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
   const visibleNav = navItems.filter(
     (item) =>
-      (!item.adminOnly || roleInfo.isAdmin) &&
-      (!item.superAdminOnly || roleInfo.isSuperAdmin) &&
+      (!item.adminOnly || viewIsAdmin) &&
+      (!item.superAdminOnly || viewIsSuperAdmin) &&
       (!item.masterOnly || isMasterUser) &&
       (!item.homeOnly || hasHomeTab)
   );
@@ -2059,12 +2113,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             Escala TIOP
           </span>
           <span className="text-[11px] text-slate-500">
-            {roleInfo.isSuperAdmin
+            {viewIsSuperAdmin
               ? 'Perfil: Administrador'
-              : roleInfo.isAdmin
+              : viewIsAdmin
               ? 'Perfil: Escalante'
-              : roleInfo.legenda
-              ? `Supervisor (${roleInfo.legenda})`
+              : effectiveUserLegenda
+              ? `Supervisor (${effectiveUserLegenda})`
               : 'Supervisor'}
           </span>
         </div>
@@ -2112,7 +2166,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             <span className="text-[11px] font-semibold text-slate-500">
               Competências ({months.length})
             </span>
-            {roleInfo.isAdmin && (
+            {viewIsAdmin && (
               <button
                 type="button"
                 onClick={() => openOverlay('newMonth')}
@@ -2211,11 +2265,62 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {canSimulateUser && (
+              <div className="flex items-center gap-1.5">
+                <Eye
+                  className="w-3.5 h-3.5 text-amber-600 shrink-0"
+                  aria-hidden="true"
+                />
+                <select
+                  value={simulatedMemberId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSimulatedMemberId(nextId);
+                    if (nextId) {
+                      const target = rosterFull.find((m) => m.id === nextId);
+                      const targetIsAdmin = target
+                        ? target.role === 'admin' || Boolean(target.admin)
+                        : false;
+                      if (
+                        !targetIsAdmin &&
+                        (activeTab === 'quantitativo' ||
+                          activeTab === 'logs' ||
+                          activeTab === 'imprimir')
+                      ) {
+                        navigateToTab('inicio');
+                      }
+                    }
+                  }}
+                  aria-label="Ver como (somente console AI Studio)"
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                    simulatedMember
+                      ? 'border-amber-400 bg-amber-50 text-amber-900'
+                      : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <option value="">Ver como: Minha conta</option>
+                  {rosterFull
+                    .filter((m) => m.active)
+                    .sort((a, b) => a.ant - b.ant)
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.legenda ? `${m.legenda} — ` : ''}
+                        {`${m.grad} ${m.nomeGuerra}`.trim()}
+                        {m.admin
+                          ? ' (Admin)'
+                          : m.role === 'admin'
+                          ? ' (Escalante)'
+                          : ''}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
             <NotificationToggle
               uid={user.uid}
               email={user.email || ''}
-              legenda={effectiveUserLegenda}
+              legenda={realUserLegenda}
               userLabel={currentUserLabel}
               onNavigateTab={handleNotificationNavigateTab}
             />
@@ -2235,7 +2340,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               </select>
             )}
 
-            {roleInfo.isAdmin && (
+            {viewIsAdmin && (
               <button
                 type="button"
                 onClick={() => openOverlay('newMonth')}
@@ -2248,17 +2353,43 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           </div>
         </header>
 
+        {simulatedMember && (
+          <div className="no-print bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <div className="flex items-center gap-2 min-w-0">
+              <Eye className="w-3.5 h-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                <strong>Simulação (AI Studio):</strong> visualizando como{' '}
+                <strong>{simulatedLabel}</strong>
+                {effectiveUserLegenda ? ` (${effectiveUserLegenda})` : ''} ·{' '}
+                {viewIsSuperAdmin
+                  ? 'Administrador'
+                  : viewIsAdmin
+                  ? 'Escalante'
+                  : 'Supervisor'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSimulatedMemberId('')}
+              className="px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md transition-colors cursor-pointer shrink-0"
+            >
+              Sair da simulação
+            </button>
+          </div>
+        )}
+
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           {activeTab === 'inicio' && isDutySupervisor ? (
             <SupervisorHomeView
               member={currentUserMember}
-              userDisplayName={user.displayName || ''}
+              roster={rosterPublic}
+              userDisplayName={viewDisplayName}
               userLegenda={effectiveUserLegenda}
-              userUid={user.uid}
+              userUid={viewUserUid}
               months={months}
               unavailabilities={unavailabilities}
               permutas={permutas}
-              isAdmin={roleInfo.isAdmin}
+              isAdmin={viewIsAdmin}
               settings={settings}
               onOpenScheduleMonth={(monthKey) =>
                 navigateToTab('escala', monthKey)
@@ -2271,11 +2402,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onAcknowledgePermuta={handleAcknowledgePermuta}
               onSyncPermutaCalendar={handleSyncPermutaCalendar}
             />
-          ) : activeTab === 'inicio' && roleInfo.isAdmin ? (
+          ) : activeTab === 'inicio' && viewIsAdmin ? (
             <AdminHomeView
               member={currentUserMember}
-              userDisplayName={user.displayName || ''}
-              isSuperAdmin={roleInfo.isSuperAdmin}
+              userDisplayName={viewDisplayName}
+              isSuperAdmin={viewIsSuperAdmin}
               roster={rosterFull}
               months={months}
               unavailabilities={unavailabilities}
@@ -2299,15 +2430,17 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             />
           ) : activeTab === 'permutas' ? (
             <PermutasView
+              key={simulatedMemberId || 'self'}
               months={months}
+              selectedMonthKey={selectedMonthKey}
               roster={rosterFull}
               unavailabilities={unavailabilities}
               permutas={permutas}
-              isAdmin={roleInfo.isAdmin}
+              isAdmin={viewIsAdmin}
               isDutySupervisor={isDutySupervisor}
-              userUid={user.uid}
+              userUid={viewUserUid}
               userLegenda={effectiveUserLegenda}
-              userLabel={currentUserLabel}
+              userLabel={activeActorLabel}
               onCreatePermuta={handleCreatePermuta}
               onAcceptPermuta={handleAcceptPermuta}
               onRejectPermuta={handleRejectPermuta}
@@ -2321,8 +2454,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               settings={settings}
               roster={rosterFull}
               unlinkedDbAccounts={unlinkedDbAccounts}
-              isAdmin={roleInfo.isAdmin}
-              canManageUsers={roleInfo.isSuperAdmin}
+              isAdmin={viewIsAdmin}
+              canManageUsers={viewIsSuperAdmin}
               onSaveSettings={async (updated) => {
                 const prev = settings;
                 await saveGlobalSettings(updated);
@@ -2462,7 +2595,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 );
               }}
             />
-          ) : activeTab === 'logs' && roleInfo.isSuperAdmin ? (
+          ) : activeTab === 'logs' && viewIsSuperAdmin ? (
             <LogsView
               logs={auditLogs}
               isLoading={logsLoading}
@@ -2473,7 +2606,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           ) : activeTab === 'servico24h' ? (
             <Service24hView
               config={service24hConfig}
-              isAdmin={roleInfo.isAdmin}
+              isAdmin={viewIsAdmin}
               onSave={async (updated) => {
                 await saveService24hConfig(updated);
                 setService24hConfig(updated);
@@ -2488,10 +2621,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               schedule={currentSchedule}
               roster={rosterPublic}
               unavailabilities={unavailabilities}
-              isAdmin={roleInfo.isAdmin}
-              userUid={user.uid}
+              isAdmin={viewIsAdmin}
+              userUid={viewUserUid}
               userLegenda={effectiveUserLegenda}
-              currentUserLabel={currentUserLabel}
+              currentUserLabel={activeActorLabel}
               onCreate={handleCreateUnavailability}
               onUpdate={handleUpdateUnavailability}
               onConfirmSituation={handleConfirmUnavailability}
@@ -2502,7 +2635,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               <p className="text-sm text-slate-600">
                 Nenhuma competência mensal criada ainda.
               </p>
-              {roleInfo.isAdmin && (
+              {viewIsAdmin && (
                 <button
                   type="button"
                   onClick={() => openOverlay('newMonth')}
@@ -2522,20 +2655,20 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   roster={rosterPublic}
                   settings={settings}
                   unavailabilities={unavailabilities}
-                  isAdmin={roleInfo.isAdmin}
-                  userLegenda={roleInfo.legenda}
+                  isAdmin={viewIsAdmin}
+                  userLegenda={effectiveUserLegenda}
                   onSaveSchedule={handleSaveSchedule}
                 />
               )}
 
-              {activeTab === 'quantitativo' && roleInfo.isAdmin && (
+              {activeTab === 'quantitativo' && viewIsAdmin && (
                 <QuantitativeView
                   key={currentSchedule.monthKey}
                   schedule={currentSchedule}
                   roster={rosterPublic}
                   unavailabilities={unavailabilities}
                   maxSvc={service24hConfig.maxSvc}
-                  isAdmin={roleInfo.isAdmin}
+                  isAdmin={viewIsAdmin}
                   onSaveSchedule={handleSaveSchedule}
                 />
               )}
@@ -2546,7 +2679,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   roster={rosterFull}
                   settings={settings}
                   unavailabilities={unavailabilities}
-                  isAdmin={roleInfo.isAdmin}
+                  auditLogs={auditLogs}
+                  currentUserLabel={activeActorLabel}
+                  isAdmin={viewIsAdmin}
                   workspaceToken={workspaceToken}
                   onRequestWorkspaceToken={onRequestWorkspaceToken}
                   onSaveSchedule={handleSaveSchedule}

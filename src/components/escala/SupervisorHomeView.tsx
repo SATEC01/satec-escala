@@ -16,6 +16,7 @@ import type {
   MonthlySchedule,
   PermutaRecord,
   RosterFull,
+  RosterMember,
   UnavailabilityRecord,
 } from '../../types/escala';
 import {
@@ -26,9 +27,11 @@ import {
   isWeekendDay,
 } from '../../lib/scheduleEngine';
 import { PermutaImpactStrip } from './PermutaImpactStrip';
+import { SupervisionCalendarCard } from './SupervisionCalendarCard';
 
 interface SupervisorHomeViewProps {
   member: RosterFull | null;
+  roster: RosterMember[];
   userDisplayName: string;
   userLegenda: string;
   userUid: string;
@@ -121,6 +124,7 @@ interface MonthShiftGroup {
 
 export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   member,
+  roster,
   userDisplayName,
   userLegenda,
   userUid,
@@ -445,39 +449,19 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   return (
     <div className="space-y-6 max-w-4xl">
       {/* Greeting & Quick Summary */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Olá, {displayName}
-          </h2>
-          <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {leg ? `Legenda ${leg}` : 'Sem legenda vinculada'}
-            {' · '}
-            {totalUpcomingCount === 0
-              ? 'Nenhum serviço futuro escalado'
-              : totalUpcomingCount === 1
-              ? '1 serviço futuro na escala'
-              : `${totalUpcomingCount} serviços futuros na escala`}
-          </p>
-        </div>
-
-        {months.length > 0 && (
-          <button
-            type="button"
-            onClick={() =>
-              onOpenScheduleMonth(
-                nextShift?.monthKey || months[months.length - 1].monthKey
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <CalendarDays
-              className="w-3.5 h-3.5 text-teal-700"
-              aria-hidden="true"
-            />
-            <span>Ver escala completa</span>
-          </button>
-        )}
+      <div>
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+          Olá, {displayName}
+        </h2>
+        <p className="mt-1 text-xs text-slate-500 tabular-nums">
+          {leg ? `Legenda ${leg}` : 'Sem legenda vinculada'}
+          {' · '}
+          {totalUpcomingCount === 0
+            ? 'Nenhum serviço futuro escalado'
+            : totalUpcomingCount === 1
+            ? '1 serviço futuro na escala'
+            : `${totalUpcomingCount} serviços futuros na escala`}
+        </p>
       </div>
 
       {/* Avisos de permutas já efetivadas pelo escalante/admin (aguardando Ciente) */}
@@ -809,7 +793,16 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         </section>
       )}
 
-      {/* Próximos Serviços */}
+      {/* Supervisão (ontem + próximos dias + calendário mensal expansível) */}
+      <SupervisionCalendarCard
+        months={months}
+        roster={roster}
+        settings={settings}
+        viewerLegenda={leg}
+        onOpenScheduleMonth={onOpenScheduleMonth}
+      />
+
+      {/* Meus próximos serviços */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -818,7 +811,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
               aria-hidden="true"
             />
             <h2 className="text-sm font-semibold text-slate-900">
-              Próximos serviços
+              Meus próximos serviços
             </h2>
           </div>
         </div>
