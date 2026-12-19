@@ -1134,7 +1134,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
             Serviço 24h
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Referência da escala de 24h, carga horária do expediente e limite mensal de serviços.
+            Referência da escala de 24h, teto máximo do expediente (22 dias) e limites de serviço.
           </p>
         </div>
         <div className="p-6">
