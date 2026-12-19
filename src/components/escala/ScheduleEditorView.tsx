@@ -24,6 +24,7 @@ import {
   formatIsoDate,
   getBrazilHolidayName,
   getDayUnavailabilities,
+  getScheduleDisplayStatus,
   getSlotConflicts,
   getWeekdayShortPt,
   isBlockedForDutyOnDate,
@@ -503,6 +504,8 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     </div>
   );
 
+  const displayStatus = getScheduleDisplayStatus(schedule);
+
   if (isQuantitativoUnclosed) {
     return (
       <div className="space-y-5">
@@ -516,8 +519,14 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                 <h2 className="text-base font-bold text-slate-900">
                   Quantitativo de {monthLabel} ainda não fechado
                 </h2>
-                <span className="inline-flex items-center px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-[11px] font-semibold text-amber-800">
-                  Rascunho
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                    displayStatus.status === 'open'
+                      ? 'border-sky-300 bg-sky-50 text-sky-800'
+                      : 'border-amber-300 bg-amber-50 text-amber-800'
+                  }`}
+                >
+                  {displayStatus.label}
                 </span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
@@ -612,18 +621,16 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
         <div className="flex flex-wrap items-center gap-3.5">
           <span
             className={`inline-flex items-center px-2.5 py-1 rounded-md border text-xs font-bold tracking-wide ${
-              schedule.status === 'published'
+              displayStatus.status === 'published'
                 ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                : schedule.status === 'archived'
+                : displayStatus.status === 'archived'
                 ? 'bg-slate-100 border-slate-300 text-slate-700'
+                : displayStatus.status === 'open'
+                ? 'bg-sky-50 border-sky-300 text-sky-800'
                 : 'bg-amber-50 border-amber-300 text-amber-800'
             }`}
           >
-            {schedule.status === 'published'
-              ? 'Publicada'
-              : schedule.status === 'archived'
-              ? 'Arquivada'
-              : 'Rascunho'}
+            {displayStatus.label}
           </span>
 
           <div className="text-xs text-slate-600 flex items-center gap-2">

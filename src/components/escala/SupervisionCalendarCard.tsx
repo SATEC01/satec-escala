@@ -18,6 +18,7 @@ import {
   getAdjacentMonthKey,
   getBrazilHolidayName,
   getDaysInMonth,
+  getScheduleDisplayStatus,
   getWeekdayNumber,
   getWeekdayShortPt,
   isWeekendDay,
@@ -538,11 +539,7 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                 <div className="text-[11px] text-slate-500 mt-0.5">
                   {!activeSchedule
                     ? 'Escala não lançada'
-                    : activeSchedule.status === 'published'
-                    ? 'Publicada'
-                    : activeSchedule.status === 'archived'
-                    ? 'Arquivada'
-                    : 'Rascunho'}
+                    : getScheduleDisplayStatus(activeSchedule).label}
                 </div>
               </div>
 

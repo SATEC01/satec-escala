@@ -8,10 +8,7 @@ import type {
   UnavailabilitySituation,
 } from '../../types/escala';
 import { UNAVAILABILITY_REASONS } from '../../types/escala';
-import {
-  isUnavailabilityActive,
-  MONTH_ABBR_PT,
-} from '../../lib/scheduleEngine';
+import { isUnavailabilityActive } from '../../lib/scheduleEngine';
 
 interface UnavailabilitiesViewProps {
   schedule: MonthlySchedule | null;
@@ -155,6 +152,9 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
 
   const [filterMonthOnly, setFilterMonthOnly] = useState(false);
   const [filterMineOnly, setFilterMineOnly] = useState(false);
+  const [filterSituation, setFilterSituation] = useState<
+    'all' | 'previsto' | 'confirmado'
+  >('all');
 
   const memberNameByLeg = useMemo(() => {
     const map = new Map<string, string>();
@@ -187,6 +187,11 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
             u.legenda.trim().toUpperCase() === normalizedUserLegenda)
       );
     }
+    if (filterSituation === 'previsto') {
+      list = list.filter((u) => u.situation === 'previsto');
+    } else if (filterSituation === 'confirmado') {
+      list = list.filter((u) => u.situation !== 'previsto');
+    }
     return [...list].sort((a, b) => {
       const cmp = a.startDate.localeCompare(b.startDate);
       if (cmp !== 0) return cmp;
@@ -198,6 +203,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
     unavailabilities,
     filterMonthOnly,
     filterMineOnly,
+    filterSituation,
     schedule,
     userUid,
     normalizedUserLegenda,
@@ -543,11 +549,7 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                   onChange={(e) => setFilterMonthOnly(e.target.checked)}
                   className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
                 />
-                <span>
-                  Somente mês selecionado (
-                  {MONTH_ABBR_PT[schedule.month - 1]?.replace('.', '')}/
-                  {schedule.year})
-                </span>
+                <span>Somente mês selecionado</span>
               </label>
             )}
 
@@ -560,6 +562,21 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
               />
               <span>Somente eu</span>
             </label>
+
+            <select
+              value={filterSituation}
+              onChange={(e) =>
+                setFilterSituation(
+                  e.target.value as 'all' | 'previsto' | 'confirmado'
+                )
+              }
+              aria-label="Filtrar por situação"
+              className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-slate-50 text-slate-700 focus:bg-white focus:border-teal-600 focus:outline-none cursor-pointer"
+            >
+              <option value="all">Todas</option>
+              <option value="previsto">Previstas</option>
+              <option value="confirmado">Confirmadas</option>
+            </select>
           </div>
         </div>
 

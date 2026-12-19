@@ -15,6 +15,39 @@ import type {
   UnavailabilityRecord,
 } from '../types/escala';
 
+export type ScheduleDisplayStatus = 'open' | 'draft' | 'published' | 'archived';
+
+export interface ScheduleDisplayStatusInfo {
+  status: ScheduleDisplayStatus;
+  label: string;
+  shortLabel: string;
+}
+
+/**
+ * Deriva o status exibido para uma escala mensal sem alterar o schema no Firestore:
+ * - 'published' -> Publicada
+ * - 'archived'  -> Arquivada
+ * - 'draft' sem nenhum dia salvo com supervisor -> Aberta
+ * - 'draft' com ao menos um dia salvo -> Rascunho
+ */
+export function getScheduleDisplayStatus(
+  schedule: Pick<MonthlySchedule, 'status' | 'days'>
+): ScheduleDisplayStatusInfo {
+  if (schedule.status === 'published') {
+    return { status: 'published', label: 'Publicada', shortLabel: 'Pub.' };
+  }
+  if (schedule.status === 'archived') {
+    return { status: 'archived', label: 'Arquivada', shortLabel: 'Arq.' };
+  }
+  const hasSavedAssignment = (schedule.days || []).some(
+    (d) => (d.turno1 || '').trim() !== ''
+  );
+  if (!hasSavedAssignment) {
+    return { status: 'open', label: 'Aberta', shortLabel: 'Aber.' };
+  }
+  return { status: 'draft', label: 'Rascunho', shortLabel: 'Rasc.' };
+}
+
 /**
  * Retorna a carga horária diária do expediente conforme o dia da semana
  * (1=Dom, 2=Seg, 3=Ter, 4=Qua, 5=Qui, 6=Sex, 7=Sáb).

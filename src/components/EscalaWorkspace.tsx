@@ -92,6 +92,7 @@ import {
   formatRosterChangeSummary,
   getAdjacentMonthKey,
   getDaysInMonth,
+  getScheduleDisplayStatus,
   isRosterMemberActive,
   MONTH_NAMES_PT,
   projectRosterForMonth,
@@ -1092,12 +1093,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     selectMonthKey(fallbackKey);
 
     const monthLabel = `${MONTH_NAMES_PT[target.month - 1]}/${target.year}`;
-    const statusLabel =
-      target.status === 'published'
-        ? 'Publicada'
-        : target.status === 'archived'
-        ? 'Arquivada'
-        : 'Rascunho';
+    const statusLabel = getScheduleDisplayStatus(target).label;
     await logChange(
       'escala',
       `Excluiu a escala mensal de ${monthLabel} (${statusLabel}${calendarNote}).`
@@ -2428,11 +2424,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   {MONTH_NAMES_PT[m.month - 1]} / {m.year}
                 </span>
                 <span className="text-[10px] text-slate-400">
-                  {m.status === 'published'
-                    ? 'Pub.'
-                    : m.status === 'archived'
-                    ? 'Arq.'
-                    : 'Rasc.'}
+                  {getScheduleDisplayStatus(m).shortLabel}
                 </span>
               </button>
             ))}

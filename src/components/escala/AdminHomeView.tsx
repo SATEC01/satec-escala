@@ -21,6 +21,7 @@ import type {
 } from '../../types/escala';
 import {
   formatIsoDate,
+  getScheduleDisplayStatus,
   isUnavailabilityActive,
   MONTH_NAMES_PT,
 } from '../../lib/scheduleEngine';
@@ -843,17 +844,15 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                   (d) => d.turno1.trim() !== ''
                 ).length;
                 const missingDays = Math.max(0, m.daysInMonth - filledDays);
-                const statusLabel =
-                  m.status === 'published'
-                    ? 'Publicada'
-                    : m.status === 'archived'
-                    ? 'Arquivada'
-                    : 'Rascunho';
+                const displayStatus = getScheduleDisplayStatus(m);
+                const statusLabel = displayStatus.label;
                 const statusClass =
-                  m.status === 'published'
+                  displayStatus.status === 'published'
                     ? 'text-emerald-700'
-                    : m.status === 'archived'
+                    : displayStatus.status === 'archived'
                     ? 'text-slate-500'
+                    : displayStatus.status === 'open'
+                    ? 'text-sky-700'
                     : 'text-amber-700';
 
                 return (
