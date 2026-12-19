@@ -145,9 +145,9 @@ export const AboutView: React.FC<AboutViewProps> = ({
                   <strong>Escala Mensal</strong>, informa e edita suas próprias{' '}
                   <strong>Indisponibilidades</strong>, solicita e aceita{' '}
                   <strong>Permutas</strong>, registra ciência de permutas
-                  executadas pelo escalante e visualiza a aba{' '}
-                  <strong>Publicar</strong> e <strong>Configurações</strong>{' '}
-                  (somente leitura).
+                  executadas pelo escalante e visualiza as abas{' '}
+                  <strong>Publicar</strong>, <strong>Impressão</strong> e{' '}
+                  <strong>Configurações</strong> (somente leitura).
                 </td>
               </tr>
               <tr className={isAdmin && !isSuperAdmin ? 'bg-teal-50/40' : ''}>
