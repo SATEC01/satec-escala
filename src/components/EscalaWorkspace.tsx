@@ -19,6 +19,7 @@ import {
   ScrollText,
   Eye,
   CalendarRange,
+  CalendarClock,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
@@ -27,6 +28,8 @@ import type {
   MonthlySchedule,
   PermutaRecord,
   PermutaType,
+  RosterChangePatch,
+  RosterChangeRecord,
   RosterFull,
   RosterMember,
   Service24hConfig,
@@ -41,12 +44,17 @@ import { NotificationToggle } from './NotificationToggle';
 import {
   acknowledgePermuta,
   applyPermutaToMonthDays,
+  applyRosterChangesToBase,
+  archiveRosterMember,
   confirmUnavailabilitySituation,
   createPermuta,
+  createRosterChange,
   createUnavailability,
   DEFAULT_GLOBAL_SETTINGS,
   DEFAULT_SERVICE_24H,
+  deleteMonthSchedule,
   deletePermutaRecord,
+  deleteRosterChange,
   deleteRosterMemberFull,
   deleteUnavailability,
   fetchAdminsCollection,
@@ -54,6 +62,7 @@ import {
   fetchAuditLogs,
   fetchGlobalSettings,
   fetchPermutas,
+  fetchRosterChanges,
   fetchRosterPrivateAll,
   fetchRosterPublic,
   fetchService24hConfig,
@@ -69,6 +78,7 @@ import {
   saveService24hConfig,
   seedInitialTIOPWorkspace,
   updatePermutaRecord,
+  updateRosterChange,
   updateUnavailability,
   type AdminCollectionRecord,
   type TeamMemberRecord,
@@ -76,12 +86,19 @@ import {
 import {
   buildAgendaEvents,
   buildEmptyMonthDays,
+  computeFixedDistributionQuotas,
   formatMonthKey,
+  formatRosterChangeSummary,
   getAdjacentMonthKey,
   getDaysInMonth,
+  isRosterMemberActive,
   MONTH_NAMES_PT,
+  projectRosterForMonth,
+  resolveRosterForMonth,
+  sanitizeRosterSnapshot,
 } from '../lib/scheduleEngine';
 import {
+  clearMonthFromGoogleCalendar,
   GoogleWorkspaceError,
   syncSpecificDaysInGoogleCalendar,
 } from '../lib/googleIntegrations';
@@ -160,6 +177,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     UnavailabilityRecord[]
   >([]);
   const [permutas, setPermutas] = useState<PermutaRecord[]>([]);
+  const [rosterChanges, setRosterChanges] = useState<RosterChangeRecord[]>([]);
   const [service24hConfig, setService24hConfig] =
     useState<Service24hConfig>(DEFAULT_SERVICE_24H);
 
@@ -392,6 +410,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         loadedUnavailabilities,
         loadedService24h,
         loadedPermutas,
+        loadedRosterChanges,
       ] = await Promise.all([
         fetchGlobalSettings(),
         fetchRosterPublic(),
@@ -399,9 +418,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         fetchUnavailabilities(resolved.isAdmin, user.uid),
         fetchService24hConfig(),
         fetchPermutas().catch(() => [] as PermutaRecord[]),
+        fetchRosterChanges().catch(() => [] as RosterChangeRecord[]),
       ]);
       setService24hConfig(loadedService24h);
       setPermutas(loadedPermutas);
+      setRosterChanges(loadedRosterChanges);
 
       if (loadedSettings) {
         setSettings(loadedSettings);
@@ -664,17 +685,20 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   }, [activeTab, roleInfo?.isSuperAdmin, auditLogs.length, loadAuditLogs]);
 
   const refreshRosterQuietly = useCallback(async () => {
-    const [resolved, loadedRoster, privMap, teamRolesMap] = await Promise.all([
-      resolveUserRole(user.uid, user.email),
-      fetchRosterPublic(),
-      fetchRosterPrivateAll(),
-      fetchTeamMembersRoles(),
-    ]);
+    const [resolved, loadedRoster, privMap, teamRolesMap, loadedChanges] =
+      await Promise.all([
+        resolveUserRole(user.uid, user.email),
+        fetchRosterPublic(),
+        fetchRosterPrivateAll(),
+        fetchTeamMembersRoles(),
+        fetchRosterChanges().catch(() => [] as RosterChangeRecord[]),
+      ]);
     const adminsDocs = resolved.isSuperAdmin
       ? await fetchAdminsCollection().catch(() => [] as AdminCollectionRecord[])
       : ([] as AdminCollectionRecord[]);
     setRoleInfo(resolved);
     setRosterPublic(loadedRoster);
+    setRosterChanges(loadedChanges);
     const builtRosterFull: RosterFull[] = loadedRoster.map((m) => {
       const email = privMap[m.id]?.email || '';
       const emailLower = email.trim().toLowerCase();
@@ -753,6 +777,56 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const prevKey = getAdjacentMonthKey(currentSchedule.monthKey, -1);
     return months.find((m) => m.monthKey === prevKey) || null;
   }, [months, currentSchedule]);
+
+  const enrichRosterWithPrivate = useCallback(
+    (monthRoster: RosterMember[]): RosterFull[] => {
+      const byId = new Map(rosterFull.map((m) => [m.id, m]));
+      const byLeg = new Map(
+        rosterFull
+          .filter((m) => !m.excluso && m.legenda.trim() !== '')
+          .map((m) => [m.legenda.trim().toUpperCase(), m])
+      );
+      return monthRoster.map((m) => {
+        const match =
+          byId.get(m.id) || byLeg.get(m.legenda.trim().toUpperCase());
+        return {
+          ...m,
+          saram: match?.saram || '',
+          contato: match?.contato || '',
+          email: match?.email || '',
+          role: m.role || match?.role || 'supervisor',
+          sup: m.sup !== undefined ? Boolean(m.sup) : true,
+          fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
+          admin:
+            m.admin !== undefined ? m.admin : Boolean(match?.admin),
+        };
+      });
+    },
+    [rosterFull]
+  );
+
+  const currentMonthRoster = useMemo(() => {
+    if (!currentSchedule) return rosterPublic;
+    return resolveRosterForMonth(
+      currentSchedule.monthKey,
+      rosterPublic,
+      rosterChanges,
+      currentSchedule
+    ).roster;
+  }, [currentSchedule, rosterPublic, rosterChanges]);
+
+  const currentMonthRosterFull = useMemo<RosterFull[]>(
+    () => enrichRosterWithPrivate(currentMonthRoster),
+    [currentMonthRoster, enrichRosterWithPrivate]
+  );
+
+  const dueRosterChanges = useMemo(() => {
+    const now = new Date();
+    const todayKey = formatMonthKey(now.getFullYear(), now.getMonth() + 1);
+    return rosterChanges.filter(
+      (c) => !c.applied && c.effectiveMonth <= todayKey
+    );
+  }, [rosterChanges]);
 
   const isAiStudioConsoleEnv =
     typeof window !== 'undefined' &&
@@ -887,15 +961,28 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
 
     const daysInMonth = getDaysInMonth(newYear, newMonth);
-    const activeMembers = rosterPublic.filter(
-      (m) => m.active && m.sup !== false && m.legenda.trim() !== ''
+    const projected = projectRosterForMonth(key, rosterPublic, rosterChanges);
+    const monthSnapshot = sanitizeRosterSnapshot(projected.roster);
+    const defaultBaseShifts = Math.max(
+      1,
+      Math.round(service24hConfig.maxSvc || 7)
     );
-    const baseQuota =
-      activeMembers.length > 0
-        ? Math.floor(daysInMonth / activeMembers.length)
-        : 3;
-    let remainder =
-      activeMembers.length > 0 ? daysInMonth % activeMembers.length : 0;
+    const defaultUnavailPerShift: 4 | 5 = 4;
+    const defaultMinRest = Math.max(
+      1,
+      Math.round(service24hConfig.minRestShifts || 2)
+    );
+
+    const initialQuotas = computeFixedDistributionQuotas({
+      year: newYear,
+      month: newMonth,
+      daysInMonth,
+      roster: monthSnapshot,
+      unavailabilities,
+      baseShifts: defaultBaseShifts,
+      unavailPerShift: defaultUnavailPerShift,
+      minRestShifts: defaultMinRest,
+    });
 
     const created: MonthlySchedule = {
       monthKey: key,
@@ -904,29 +991,102 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       daysInMonth,
       status: 'draft',
       days: buildEmptyMonthDays(daysInMonth),
-      quotas: activeMembers.map((m) => {
-        const extra = remainder > 0 ? 1 : 0;
-        if (remainder > 0) remainder--;
-        return {
-          legenda: m.legenda,
-          targetShifts: baseQuota + extra,
-          restrictionNote: '',
-          unavailableDays: [],
-        };
-      }),
+      quotas: initialQuotas,
+      rosterSnapshot: monthSnapshot,
       hasOriginalSnapshot: false,
       originalDays: [],
       notes: '',
-      baseShifts: Math.max(1, Math.round(service24hConfig.maxSvc || 7)),
-      unavailPerShift: 5,
+      baseShifts: defaultBaseShifts,
+      unavailPerShift: defaultUnavailPerShift,
       updatedBy: user.email || '',
     };
 
+    const changesNote =
+      projected.appliedChanges.length > 0
+        ? ` (efetivo congelado com ${projected.appliedChanges.length} movimentação(ões) programada(s))`
+        : ' (efetivo do mês congelado)';
+
     await handleSaveSchedule(created, {
       category: 'escala',
-      message: `Criou a escala mensal de ${MONTH_NAMES_PT[newMonth - 1]}/${newYear}.`,
+      message: `Criou a escala mensal de ${MONTH_NAMES_PT[newMonth - 1]}/${newYear}${changesNote}.`,
     });
     navigateToTab('escala', created.monthKey);
+  };
+
+  const handleDeleteSchedule = async (
+    target: MonthlySchedule,
+    options: { clearCalendars: boolean; onProgress?: (msg: string) => void }
+  ) => {
+    const latest = months.length > 0 ? months[months.length - 1] : null;
+    if (!latest || latest.monthKey !== target.monthKey) {
+      throw new Error(
+        'Somente a última competência criada pode ser excluída.'
+      );
+    }
+
+    let calendarNote = '';
+    if (options.clearCalendars) {
+      let token = workspaceToken;
+      if (!token) {
+        options.onProgress?.('Solicitando autorização do Google Calendar...');
+        token = await onRequestWorkspaceToken();
+      }
+
+      const runClear = (tok: string) =>
+        clearMonthFromGoogleCalendar(
+          settings,
+          tok,
+          target.year,
+          target.month,
+          options.onProgress
+        );
+
+      let result;
+      try {
+        result = await runClear(token);
+      } catch (err: unknown) {
+        if (err instanceof GoogleWorkspaceError && err.status === 401) {
+          options.onProgress?.(
+            'Sessão expirada. Renovando autorização do Google Calendar...'
+          );
+          const freshToken = await onRequestWorkspaceToken();
+          result = await runClear(freshToken);
+        } else {
+          throw err;
+        }
+      }
+
+      if (result.errors.length > 0) {
+        throw new Error(
+          `Erro ao limpar o Google Calendar (${result.errors
+            .slice(0, 2)
+            .join('; ')}). A escala não foi excluída; tente novamente ou desmarque a limpeza da agenda.`
+        );
+      }
+
+      calendarNote = `; Google Calendar limpo (${result.deletedConvite} convite(s) e ${result.deletedEscala} evento(s) de escala removidos)`;
+    }
+
+    options.onProgress?.('Removendo escala do banco de dados...');
+    await deleteMonthSchedule(target.monthKey);
+
+    const remaining = months.filter((m) => m.monthKey !== target.monthKey);
+    setMonths(remaining);
+    const fallbackKey =
+      remaining.length > 0 ? remaining[remaining.length - 1].monthKey : '';
+    selectMonthKey(fallbackKey);
+
+    const monthLabel = `${MONTH_NAMES_PT[target.month - 1]}/${target.year}`;
+    const statusLabel =
+      target.status === 'published'
+        ? 'Publicada'
+        : target.status === 'archived'
+        ? 'Arquivada'
+        : 'Rascunho';
+    await logChange(
+      'escala',
+      `Excluiu a escala mensal de ${monthLabel} (${statusLabel}${calendarNote}).`
+    );
   };
 
   const handleCreateUnavailability = async (payload: {
@@ -939,8 +1099,19 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     createdByUid: string;
     createdByName: string;
   }) => {
+    const upperLeg = payload.legenda.trim().toUpperCase();
+    const matchedMember =
+      rosterPublic.find(
+        (m) =>
+          isRosterMemberActive(m) &&
+          m.legenda.trim().toUpperCase() === upperLeg
+      ) ||
+      rosterPublic.find(
+        (m) => !m.excluso && m.legenda.trim().toUpperCase() === upperLeg
+      );
     await createUnavailability({
       ...payload,
+      memberId: matchedMember?.id,
       status: 'approved',
     });
     const periodText =
@@ -994,8 +1165,25 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const prevItem = unavailabilities.find((u) => u.id === id);
     const enforcedSituation: UnavailabilitySituation =
       prevItem?.situation === 'confirmado' ? 'confirmado' : payload.situation;
+    const upperLeg = payload.legenda.trim().toUpperCase();
+    const matchedMember =
+      prevItem && prevItem.legenda.trim().toUpperCase() === upperLeg && prevItem.memberId
+        ? undefined
+        : rosterPublic.find(
+            (m) =>
+              isRosterMemberActive(m) &&
+              m.legenda.trim().toUpperCase() === upperLeg
+          ) ||
+          rosterPublic.find(
+            (m) => !m.excluso && m.legenda.trim().toUpperCase() === upperLeg
+          );
+    const resolvedMemberId =
+      prevItem && prevItem.legenda.trim().toUpperCase() === upperLeg && prevItem.memberId
+        ? prevItem.memberId
+        : matchedMember?.id;
     await updateUnavailability(id, {
       ...payload,
+      memberId: resolvedMemberId,
       situation: enforcedSituation,
       updatedByName: currentUserLabel,
     });
@@ -1075,7 +1263,19 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     for (const target of affectedDates) {
       const monthObj = monthsSource.find((m) => m.monthKey === target.monthKey);
       if (!monthObj || monthObj.status !== 'published') continue;
-      const monthEvents = buildAgendaEvents(monthObj, rosterFull, settings);
+      const monthResolvedRoster = enrichRosterWithPrivate(
+        resolveRosterForMonth(
+          monthObj.monthKey,
+          rosterPublic,
+          rosterChanges,
+          monthObj
+        ).roster
+      );
+      const monthEvents = buildAgendaEvents(
+        monthObj,
+        monthResolvedRoster,
+        settings
+      );
       const dayEvent =
         monthEvents.find((ev) => ev.day === target.day) || null;
       dayUpdates.push({ isoDate: target.isoDate, newEvent: dayEvent });
@@ -1777,7 +1977,19 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       for (const target of affectedDates) {
         const monthObj = nextMonths.find((m) => m.monthKey === target.monthKey);
         if (!monthObj || monthObj.status !== 'published') continue;
-        const monthEvents = buildAgendaEvents(monthObj, rosterFull, settings);
+        const monthResolvedRoster = enrichRosterWithPrivate(
+          resolveRosterForMonth(
+            monthObj.monthKey,
+            rosterPublic,
+            rosterChanges,
+            monthObj
+          ).roster
+        );
+        const monthEvents = buildAgendaEvents(
+          monthObj,
+          monthResolvedRoster,
+          settings
+        );
         const dayEvent =
           monthEvents.find((ev) => ev.day === target.day) || null;
         dayUpdates.push({ isoDate: target.isoDate, newEvent: dayEvent });
@@ -2381,6 +2593,46 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           </div>
         )}
 
+        {viewIsSuperAdmin &&
+          dueRosterChanges.length > 0 &&
+          activeTab !== 'dados' && (
+            <div className="no-print bg-indigo-50 border-b border-indigo-200 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
+              <div className="flex items-center gap-2 min-w-0">
+                <CalendarClock
+                  className="w-4 h-4 text-indigo-700 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  <strong>
+                    {dueRosterChanges.length}{' '}
+                    {dueRosterChanges.length === 1
+                      ? 'movimentação programada pronta'
+                      : 'movimentações programadas prontas'}{' '}
+                    para efetivar no efetivo atual:
+                  </strong>{' '}
+                  {dueRosterChanges
+                    .slice(0, 3)
+                    .map(
+                      (c) =>
+                        `${c.memberLabel} (${formatRosterChangeSummary(c.changes)})`
+                    )
+                    .join('; ')}
+                  {dueRosterChanges.length > 3
+                    ? ` (+${dueRosterChanges.length - 3})`
+                    : ''}
+                  .
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateToTab('dados')}
+                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-md transition-colors cursor-pointer shrink-0"
+              >
+                Revisar e efetivar
+              </button>
+            </div>
+          )}
+
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
           {activeTab === 'inicio' && isDutySupervisor ? (
             <SupervisorHomeView
@@ -2456,10 +2708,31 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             <SettingsAndRosterView
               settings={settings}
               roster={rosterFull}
+              rosterChanges={rosterChanges}
               service24hConfig={service24hConfig}
               unlinkedDbAccounts={unlinkedDbAccounts}
               isAdmin={viewIsAdmin}
               canManageUsers={viewIsSuperAdmin}
+              userEmail={user.email || ''}
+              onBackupExported={async ({ totalDocs, filename }) => {
+                await logChange(
+                  'sistema',
+                  `Exportou backup completo da base de dados (${totalDocs} documentos — ${filename}).`
+                );
+              }}
+              onBackupRestored={async ({ result, collections }) => {
+                await logChange(
+                  'sistema',
+                  `Restaurou backup da base de dados (${result.restoredCount} documentos em: ${collections.join(
+                    ', '
+                  )}${
+                    result.errorCount > 0
+                      ? `; ${result.errorCount} pendência(s)`
+                      : ''
+                  }).`
+                );
+                await loadWorkspaceData();
+              }}
               onSaveService24h={async (updated) => {
                 await saveService24hConfig(updated);
                 setService24hConfig(updated);
@@ -2572,6 +2845,91 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 }
                 await refreshRosterQuietly();
               }}
+              onArchiveMember={async (member) => {
+                await archiveRosterMember(member);
+                const label =
+                  `${member.grad} ${member.nomeGuerra}`.trim() +
+                  (member.legenda ? ` (${member.legenda})` : '');
+                await logChange(
+                  'usuario',
+                  `Marcou usuário ${label}${
+                    member.email ? ` (${member.email})` : ''
+                  } como excluso (acesso revogado e histórico preservado).`
+                );
+                await refreshRosterQuietly();
+              }}
+              onCreateRosterChange={async (payload: {
+                effectiveMonth: string;
+                memberId: string;
+                memberLabel: string;
+                changes: RosterChangePatch;
+                note: string;
+              }) => {
+                await createRosterChange({
+                  ...payload,
+                  createdByUid: user.uid,
+                  createdByName: currentUserLabel,
+                });
+                await logChange(
+                  'usuario',
+                  `Programou movimentação de ${payload.memberLabel} para ${
+                    payload.effectiveMonth
+                  }: ${formatRosterChangeSummary(payload.changes)}${
+                    payload.note ? ` (${payload.note})` : ''
+                  }.`
+                );
+                await refreshRosterQuietly();
+              }}
+              onUpdateRosterChange={async (
+                id: string,
+                payload: {
+                  effectiveMonth: string;
+                  memberId: string;
+                  memberLabel: string;
+                  changes: RosterChangePatch;
+                  note: string;
+                }
+              ) => {
+                await updateRosterChange(id, payload);
+                await logChange(
+                  'usuario',
+                  `Editou movimentação programada de ${payload.memberLabel} (${
+                    payload.effectiveMonth
+                  }): ${formatRosterChangeSummary(payload.changes)}.`
+                );
+                await refreshRosterQuietly();
+              }}
+              onDeleteRosterChange={async (id: string) => {
+                const target = rosterChanges.find((c) => c.id === id);
+                await deleteRosterChange(id);
+                await logChange(
+                  'usuario',
+                  target
+                    ? `Cancelou movimentação programada de ${target.memberLabel} (${target.effectiveMonth}).`
+                    : `Cancelou movimentação programada (${id}).`
+                );
+                await refreshRosterQuietly();
+              }}
+              onApplyRosterChanges={async (changesToApply) => {
+                await applyRosterChangesToBase(
+                  changesToApply,
+                  rosterFull,
+                  currentUserLabel
+                );
+                const summary = changesToApply
+                  .map(
+                    (c) =>
+                      `${c.memberLabel} [${c.effectiveMonth}: ${formatRosterChangeSummary(
+                        c.changes
+                      )}]`
+                  )
+                  .join('; ');
+                await logChange(
+                  'usuario',
+                  `Efetivou ${changesToApply.length} movimentação(ões) programada(s) no efetivo atual: ${summary}.`
+                );
+                await refreshRosterQuietly();
+              }}
               onDeleteMember={async (id, email) => {
                 const target = rosterFull.find((r) => r.id === id);
                 await deleteRosterMemberFull(id, email);
@@ -2619,6 +2977,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             <PreviewProjectionView
               months={months}
               roster={rosterPublic}
+              rosterChanges={rosterChanges}
               unavailabilities={unavailabilities}
               maxSvc={service24hConfig.maxSvc}
               minRestShifts={service24hConfig.minRestShifts}
@@ -2659,13 +3018,29 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   key={currentSchedule.monthKey}
                   schedule={currentSchedule}
                   prevMonthSchedule={prevMonthSchedule}
-                  roster={rosterPublic}
+                  isLatestMonth={
+                    months.length > 0 &&
+                    months[months.length - 1].monthKey ===
+                      currentSchedule.monthKey
+                  }
+                  latestMonthLabel={
+                    months.length > 0
+                      ? `${
+                          MONTH_NAMES_PT[
+                            months[months.length - 1].month - 1
+                          ]
+                        }/${months[months.length - 1].year}`
+                      : undefined
+                  }
+                  roster={currentMonthRoster}
                   settings={settings}
                   unavailabilities={unavailabilities}
                   minRestShifts={service24hConfig.minRestShifts}
                   isAdmin={viewIsAdmin}
                   userLegenda={effectiveUserLegenda}
                   onSaveSchedule={handleSaveSchedule}
+                  onDeleteSchedule={handleDeleteSchedule}
+                  onOpenQuantitative={() => navigateToTab('quantitativo')}
                 />
               )}
 
@@ -2673,7 +3048,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 <QuantitativeView
                   key={currentSchedule.monthKey}
                   schedule={currentSchedule}
-                  roster={rosterPublic}
+                  roster={currentMonthRoster}
+                  baseRoster={rosterPublic}
+                  rosterChanges={rosterChanges}
                   unavailabilities={unavailabilities}
                   maxSvc={service24hConfig.maxSvc}
                   minRestShifts={service24hConfig.minRestShifts}
@@ -2685,7 +3062,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               {activeTab === 'crtec_agenda' && (
                 <CrtecAndAgendaView
                   schedule={currentSchedule}
-                  roster={rosterFull}
+                  roster={currentMonthRosterFull}
                   settings={settings}
                   unavailabilities={unavailabilities}
                   auditLogs={auditLogs}
@@ -2700,7 +3077,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               {activeTab === 'imprimir' && isMasterUser && (
                 <PrintView
                   schedule={currentSchedule}
-                  roster={rosterPublic}
+                  roster={currentMonthRoster}
                   settings={settings}
                   unavailabilities={unavailabilities}
                 />

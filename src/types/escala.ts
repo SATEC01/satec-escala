@@ -37,6 +37,7 @@ export interface RosterMember {
   sup?: boolean;
   fixo?: boolean;
   admin?: boolean;
+  excluso?: boolean;
 }
 
 export interface RosterPrivate {
@@ -89,10 +90,38 @@ export interface MonthlySchedule {
   notes: string;
   baseShifts?: number;
   unavailPerShift?: number;
+  rosterSnapshot?: RosterMember[];
   publishedAt?: string;
   publishedBy?: string;
   updatedAt?: unknown;
   updatedBy: string;
+}
+
+export interface RosterChangePatch {
+  active?: boolean;
+  excluso?: boolean;
+  sup?: boolean;
+  fixo?: boolean;
+  legenda?: string;
+  grad?: string;
+  ant?: number;
+  crtecCode?: string;
+}
+
+export interface RosterChangeRecord {
+  id: string;
+  effectiveMonth: string; // YYYY-MM
+  memberId: string;
+  memberLabel: string;
+  changes: RosterChangePatch;
+  note: string;
+  applied: boolean;
+  appliedAt?: unknown;
+  appliedBy?: string;
+  createdByUid: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export type RequestType = 'unavailability' | 'swap';
@@ -177,6 +206,7 @@ export type UnavailabilitySituation = 'previsto' | 'confirmado';
 
 export interface UnavailabilityRecord {
   id: string;
+  memberId?: string;
   legenda: string;
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD
@@ -228,10 +258,12 @@ export interface PermutaRecord {
   requesterEmail: string;
   requesterName: string;
   requesterLegenda: string;
+  requesterMemberId?: string;
   fromMonthKey: string;
   fromDay: number;
   fromDate: string; // YYYY-MM-DD
   targetLegenda: string;
+  targetMemberId?: string;
   targetName: string;
   targetEmail: string;
   toMonthKey: string; // YYYY-MM or '' for simples

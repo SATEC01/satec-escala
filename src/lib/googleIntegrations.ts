@@ -307,6 +307,35 @@ export async function publishAgendaToGoogleCalendar(
   };
 }
 
+export interface ClearMonthAgendaResult {
+  deletedConvite: number;
+  deletedEscala: number;
+  errors: string[];
+}
+
+export async function clearMonthFromGoogleCalendar(
+  settings: GlobalSettings,
+  accessToken: string,
+  year: number,
+  month: number,
+  onProgress?: (msg: string) => void
+): Promise<ClearMonthAgendaResult> {
+  const result = await publishAgendaToGoogleCalendar(
+    [],
+    settings,
+    accessToken,
+    'both',
+    year,
+    month,
+    onProgress
+  );
+  return {
+    deletedConvite: result.deletedConvite,
+    deletedEscala: result.deletedEscala,
+    errors: result.errors,
+  };
+}
+
 export interface SyncSpecificDaysResult {
   updatedConvite: number;
   updatedEscala: number;

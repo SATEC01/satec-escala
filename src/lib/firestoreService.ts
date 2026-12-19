@@ -21,6 +21,7 @@ import {
   OperationType,
   handleFirestoreError,
 } from './auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AuditLogCategory,
   AuditLogEntry,
@@ -31,6 +32,8 @@ import type {
   PermutaRecord,
   PermutaStatus,
   PermutaType,
+  RosterChangePatch,
+  RosterChangeRecord,
   RosterFull,
   RosterMember,
   RosterPrivate,
@@ -41,7 +44,12 @@ import type {
   UnavailabilitySituation,
   UserRoleInfo,
 } from '../types/escala';
-import { buildEmptyMonthDays, getDaysInMonth } from './scheduleEngine';
+import {
+  applyPatchToRosterMember,
+  buildEmptyMonthDays,
+  getDaysInMonth,
+  sanitizeRosterSnapshot,
+} from './scheduleEngine';
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   escalante: 'Walter Robynson de Jesus Sobrinho - SO QSS BET',
@@ -353,13 +361,14 @@ export async function fetchRosterPublic(): Promise<RosterMember[]> {
           esp: String(data.esp || ''),
           ant: Number(data.ant ?? 99),
           crtecCode: String(data.crtecCode || data.legenda || ''),
-          active: Boolean(data.active ?? true),
+          active: Boolean(data.active ?? true) && !Boolean(data.excluso),
           role: (data.role === 'admin' ? 'admin' : 'supervisor') as
             | 'admin'
             | 'supervisor',
           sup: data.sup !== undefined ? Boolean(data.sup) : true,
           fixo: data.fixo !== undefined ? Boolean(data.fixo) : true,
           admin: Boolean(data.admin),
+          excluso: Boolean(data.excluso),
         };
       })
       .sort((a, b) => a.ant - b.ant);
@@ -452,31 +461,38 @@ export async function fetchRosterPrivateAll(): Promise<
 export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
   const id = member.id.replace(/[^a-zA-Z0-9_-]/g, '');
   const emailLower = member.email.trim().toLowerCase();
-  try {
-    const resolvedAdmin =
-      isBootstrapAdminEmail(emailLower) || Boolean(member.admin);
-    const resolvedRole: 'admin' | 'supervisor' =
-      resolvedAdmin || member.role === 'admin' ? 'admin' : 'supervisor';
-    const resolvedSup = member.sup !== false;
-    const cleanLegenda = member.legenda
-      .replace(/[^a-zA-Z]/g, '')
-      .toUpperCase()
-      .slice(0, 1);
+  const isExcluso = Boolean(member.excluso);
+  const effectiveActive = isExcluso ? false : Boolean(member.active);
+  const resolvedAdmin =
+    isBootstrapAdminEmail(emailLower) || (!isExcluso && Boolean(member.admin));
+  const resolvedRole: 'admin' | 'supervisor' =
+    resolvedAdmin || member.role === 'admin' ? 'admin' : 'supervisor';
+  const resolvedSup = member.sup !== false;
+  const cleanLegenda = member.legenda
+    .replace(/[^a-zA-Z]/g, '')
+    .toUpperCase()
+    .slice(0, 1);
+
+  const commitWithFlag = async (includeExclusoField: boolean) => {
     const batch = writeBatch(db);
-    batch.set(doc(db, 'roster', id), {
+    const rosterPayload: Record<string, unknown> = {
       legenda: cleanLegenda,
       nomeGuerra: member.nomeGuerra.trim().slice(0, 80),
       grad: member.grad.trim().slice(0, 20),
       esp: member.esp.trim().slice(0, 20),
       ant: Number(member.ant),
       crtecCode: (member.crtecCode || cleanLegenda).trim().slice(0, 10),
-      active: Boolean(member.active),
+      active: effectiveActive,
       role: resolvedRole,
       sup: resolvedSup,
       fixo: Boolean(member.fixo),
       admin: resolvedAdmin,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (includeExclusoField) {
+      rosterPayload.excluso = isExcluso;
+    }
+    batch.set(doc(db, 'roster', id), rosterPayload);
     batch.set(doc(db, 'roster_private', id), {
       saram: member.saram.trim().slice(0, 30),
       contato: member.contato.trim().slice(0, 60),
@@ -492,7 +508,7 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
         batch.update(teamRef, {
           legenda: teamLegenda,
           role: resolvedRole,
-          active: Boolean(member.active),
+          active: isBootstrapAdminEmail(emailLower) ? true : effectiveActive,
           admin: resolvedAdmin,
           updatedAt: serverTimestamp(),
         });
@@ -501,7 +517,7 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
           emailLower,
           legenda: teamLegenda,
           role: resolvedRole,
-          active: Boolean(member.active),
+          active: isBootstrapAdminEmail(emailLower) ? true : effectiveActive,
           admin: resolvedAdmin,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -509,9 +525,30 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
       }
     }
     await batch.commit();
+  };
+
+  try {
+    await commitWithFlag(true);
   } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'permission-denied' && !isExcluso) {
+      try {
+        await commitWithFlag(false);
+        return;
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.WRITE, `roster/${id}`);
+      }
+    }
     handleFirestoreError(err, OperationType.WRITE, `roster/${id}`);
   }
+}
+
+export async function archiveRosterMember(member: RosterFull): Promise<void> {
+  await saveRosterMemberFull({
+    ...member,
+    excluso: true,
+    active: false,
+  });
 }
 
 export async function deleteRosterMemberFull(
@@ -658,6 +695,9 @@ export async function fetchAllMonths(): Promise<MonthlySchedule[]> {
           data.unavailPerShift === 4 || data.unavailPerShift === 5
             ? data.unavailPerShift
             : undefined,
+        rosterSnapshot: Array.isArray(data.rosterSnapshot)
+          ? (data.rosterSnapshot as RosterMember[])
+          : undefined,
         publishedAt:
           typeof data.publishedAt === 'string' && data.publishedAt
             ? data.publishedAt
@@ -703,9 +743,11 @@ export async function saveMonthlySchedule(
   };
 
   const hasPublishMeta = Boolean(schedule.publishedAt || schedule.publishedBy);
-  const fullPayload = hasPublishMeta
+  const hasSnapshot = Boolean(
+    schedule.rosterSnapshot && schedule.rosterSnapshot.length > 0
+  );
+  const publishMetaPayload = hasPublishMeta
     ? {
-        ...basePayload,
         ...(schedule.publishedAt
           ? { publishedAt: String(schedule.publishedAt).slice(0, 40) }
           : {}),
@@ -713,18 +755,38 @@ export async function saveMonthlySchedule(
           ? { publishedBy: String(schedule.publishedBy).slice(0, 200) }
           : {}),
       }
-    : basePayload;
+    : {};
+
+  const fullPayload = {
+    ...basePayload,
+    ...publishMetaPayload,
+    ...(hasSnapshot
+      ? {
+          rosterSnapshot: sanitizeRosterSnapshot(
+            schedule.rosterSnapshot!
+          ).slice(0, 60),
+        }
+      : {}),
+  };
 
   try {
     await setDoc(doc(db, 'months', schedule.monthKey), fullPayload);
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
-    if (hasPublishMeta && code === 'permission-denied') {
+    if ((hasSnapshot || hasPublishMeta) && code === 'permission-denied') {
       try {
-        await setDoc(doc(db, 'months', schedule.monthKey), basePayload);
+        await setDoc(doc(db, 'months', schedule.monthKey), {
+          ...basePayload,
+          ...publishMetaPayload,
+        });
         return;
-      } catch (fallbackErr) {
-        handleFirestoreError(fallbackErr, OperationType.WRITE, path);
+      } catch {
+        try {
+          await setDoc(doc(db, 'months', schedule.monthKey), basePayload);
+          return;
+        } catch (fallbackErr) {
+          handleFirestoreError(fallbackErr, OperationType.WRITE, path);
+        }
       }
     }
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -898,6 +960,10 @@ function mapUnavailabilityDoc(
 ): UnavailabilityRecord {
   return {
     id,
+    memberId:
+      typeof data.memberId === 'string' && data.memberId
+        ? data.memberId
+        : undefined,
     legenda: String(data.legenda || ''),
     startDate: String(data.startDate || ''),
     endDate: String(data.endDate || ''),
@@ -934,6 +1000,7 @@ export async function fetchUnavailabilities(
 
 export async function createUnavailability(payload: {
   legenda: string;
+  memberId?: string;
   startDate: string;
   endDate: string;
   reason: UnavailabilityReason;
@@ -945,23 +1012,37 @@ export async function createUnavailability(payload: {
 }): Promise<string> {
   const id = `ind_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const path = `unavailabilities/${id}`;
+  const baseData: Record<string, unknown> = {
+    legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
+    startDate: payload.startDate,
+    endDate: payload.endDate,
+    reason: payload.reason,
+    situation: payload.situation,
+    details: payload.details.trim().slice(0, 500),
+    status: payload.status || 'approved',
+    adminNote: '',
+    createdByUid: payload.createdByUid,
+    createdByName: payload.createdByName.trim().slice(0, 100),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const withMemberId = payload.memberId
+    ? { ...baseData, memberId: payload.memberId.slice(0, 128) }
+    : baseData;
+
   try {
-    await setDoc(doc(db, 'unavailabilities', id), {
-      legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
-      startDate: payload.startDate,
-      endDate: payload.endDate,
-      reason: payload.reason,
-      situation: payload.situation,
-      details: payload.details.trim().slice(0, 500),
-      status: payload.status || 'approved',
-      adminNote: '',
-      createdByUid: payload.createdByUid,
-      createdByName: payload.createdByName.trim().slice(0, 100),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'unavailabilities', id), withMemberId);
     return id;
   } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (payload.memberId && code === 'permission-denied') {
+      try {
+        await setDoc(doc(db, 'unavailabilities', id), baseData);
+        return id;
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.CREATE, path);
+      }
+    }
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
@@ -1013,6 +1094,7 @@ export async function updateUnavailability(
   id: string,
   payload: {
     legenda: string;
+    memberId?: string;
     startDate: string;
     endDate: string;
     reason: UnavailabilityReason;
@@ -1022,21 +1104,33 @@ export async function updateUnavailability(
   }
 ): Promise<void> {
   const path = `unavailabilities/${id}`;
+  const baseUpdates: Record<string, unknown> = {
+    legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
+    startDate: payload.startDate,
+    endDate: payload.endDate,
+    reason: payload.reason,
+    situation: payload.situation,
+    details: payload.details.trim().slice(0, 500),
+    updatedAt: serverTimestamp(),
+  };
+  if (payload.updatedByName !== undefined) {
+    baseUpdates.updatedByName = payload.updatedByName.trim().slice(0, 100);
+  }
+  const withMemberId = payload.memberId
+    ? { ...baseUpdates, memberId: payload.memberId.slice(0, 128) }
+    : baseUpdates;
   try {
-    const updates: Record<string, unknown> = {
-      legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
-      startDate: payload.startDate,
-      endDate: payload.endDate,
-      reason: payload.reason,
-      situation: payload.situation,
-      details: payload.details.trim().slice(0, 500),
-      updatedAt: serverTimestamp(),
-    };
-    if (payload.updatedByName !== undefined) {
-      updates.updatedByName = payload.updatedByName.trim().slice(0, 100);
-    }
-    await updateDoc(doc(db, 'unavailabilities', id), updates);
+    await updateDoc(doc(db, 'unavailabilities', id), withMemberId);
   } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (payload.memberId && code === 'permission-denied') {
+      try {
+        await updateDoc(doc(db, 'unavailabilities', id), baseUpdates);
+        return;
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.UPDATE, path);
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
@@ -1432,5 +1526,533 @@ export async function applyPermutaToMonthDays(
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
+
+export const ALL_BACKUP_COLLECTIONS = [
+  'settings',
+  'service_24h',
+  'roster',
+  'roster_private',
+  'roster_changes',
+  'team_members',
+  'admins',
+  'months',
+  'unavailabilities',
+  'permutas',
+  'requests',
+  'audit_logs',
+  'push_tokens',
+  'notification_log',
+] as const;
+
+export type BackupCollectionName = (typeof ALL_BACKUP_COLLECTIONS)[number];
+
+export type RestorableCollectionName =
+  | 'settings'
+  | 'service_24h'
+  | 'roster'
+  | 'roster_private'
+  | 'roster_changes'
+  | 'team_members'
+  | 'months'
+  | 'unavailabilities';
+
+function sanitizeRosterChangePatch(
+  raw: RosterChangePatch
+): RosterChangePatch {
+  const clean: RosterChangePatch = {};
+  if (raw.excluso !== undefined) clean.excluso = Boolean(raw.excluso);
+  if (raw.active !== undefined) clean.active = Boolean(raw.active);
+  if (raw.sup !== undefined) clean.sup = Boolean(raw.sup);
+  if (raw.fixo !== undefined) clean.fixo = Boolean(raw.fixo);
+  if (raw.legenda !== undefined) {
+    clean.legenda = raw.legenda
+      .replace(/[^a-zA-Z]/g, '')
+      .toUpperCase()
+      .slice(0, 1);
+  }
+  if (raw.grad !== undefined) clean.grad = raw.grad.trim().slice(0, 20);
+  if (raw.ant !== undefined && Number.isFinite(Number(raw.ant))) {
+    clean.ant = Math.min(999, Math.max(0, Math.round(Number(raw.ant))));
+  }
+  if (raw.crtecCode !== undefined) {
+    clean.crtecCode = raw.crtecCode.trim().slice(0, 10);
+  }
+  return clean;
+}
+
+export async function fetchRosterChanges(): Promise<RosterChangeRecord[]> {
+  try {
+    const q = query(
+      collection(db, 'roster_changes'),
+      orderBy('effectiveMonth', 'asc'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        effectiveMonth: String(data.effectiveMonth || ''),
+        memberId: String(data.memberId || ''),
+        memberLabel: String(data.memberLabel || ''),
+        changes: (data.changes as RosterChangePatch) || {},
+        note: String(data.note || ''),
+        applied: Boolean(data.applied),
+        appliedAt: data.appliedAt ?? undefined,
+        appliedBy: data.appliedBy ? String(data.appliedBy) : undefined,
+        createdByUid: String(data.createdByUid || ''),
+        createdByName: data.createdByName
+          ? String(data.createdByName)
+          : undefined,
+        createdAt: data.createdAt ?? undefined,
+        updatedAt: data.updatedAt ?? undefined,
+      };
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'permission-denied') {
+      // Rules for roster_changes may not be deployed yet — degrade gracefully
+      return [];
+    }
+    handleFirestoreError(err, OperationType.LIST, 'roster_changes');
+  }
+}
+
+export async function createRosterChange(payload: {
+  effectiveMonth: string;
+  memberId: string;
+  memberLabel: string;
+  changes: RosterChangePatch;
+  note: string;
+  createdByUid: string;
+  createdByName: string;
+}): Promise<string> {
+  const id = `rc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `roster_changes/${id}`;
+  try {
+    await setDoc(doc(db, 'roster_changes', id), {
+      effectiveMonth: payload.effectiveMonth.slice(0, 7),
+      memberId: payload.memberId.slice(0, 128),
+      memberLabel: payload.memberLabel.trim().slice(0, 120),
+      changes: sanitizeRosterChangePatch(payload.changes),
+      note: payload.note.trim().slice(0, 300),
+      applied: false,
+      createdByUid: payload.createdByUid.slice(0, 128),
+      createdByName: payload.createdByName.trim().slice(0, 100),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateRosterChange(
+  id: string,
+  payload: {
+    effectiveMonth: string;
+    memberId: string;
+    memberLabel: string;
+    changes: RosterChangePatch;
+    note: string;
+  }
+): Promise<void> {
+  const path = `roster_changes/${id}`;
+  try {
+    await updateDoc(doc(db, 'roster_changes', id), {
+      effectiveMonth: payload.effectiveMonth.slice(0, 7),
+      memberId: payload.memberId.slice(0, 128),
+      memberLabel: payload.memberLabel.trim().slice(0, 120),
+      changes: sanitizeRosterChangePatch(payload.changes),
+      note: payload.note.trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteRosterChange(id: string): Promise<void> {
+  const path = `roster_changes/${id}`;
+  try {
+    await deleteDoc(doc(db, 'roster_changes', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function applyRosterChangesToBase(
+  changesToApply: RosterChangeRecord[],
+  currentRosterFull: RosterFull[],
+  appliedByName: string
+): Promise<number> {
+  const pending = changesToApply
+    .filter((c) => !c.applied)
+    .sort((a, b) => a.effectiveMonth.localeCompare(b.effectiveMonth));
+  if (pending.length === 0) return 0;
+
+  const workingMap = new Map<string, RosterFull>();
+  for (const m of currentRosterFull) {
+    workingMap.set(m.id, { ...m });
+  }
+
+  const touchedMemberIds = new Set<string>();
+  const validChanges: RosterChangeRecord[] = [];
+
+  for (const ch of pending) {
+    const member = workingMap.get(ch.memberId);
+    if (!member) continue;
+    const updated = applyPatchToRosterMember(member, ch.changes);
+    workingMap.set(ch.memberId, updated);
+    touchedMemberIds.add(ch.memberId);
+    validChanges.push(ch);
+  }
+
+  const batch = writeBatch(db);
+
+  for (const memberId of touchedMemberIds) {
+    const updated = workingMap.get(memberId);
+    if (!updated) continue;
+    const emailLower = updated.email.trim().toLowerCase();
+    const isExcluso = Boolean(updated.excluso);
+    const effectiveActive = isExcluso ? false : Boolean(updated.active);
+    const resolvedAdmin =
+      isBootstrapAdminEmail(emailLower) ||
+      (!isExcluso && Boolean(updated.admin));
+    const resolvedRole: 'admin' | 'supervisor' =
+      resolvedAdmin || updated.role === 'admin' ? 'admin' : 'supervisor';
+    const cleanLegenda = updated.legenda
+      .replace(/[^a-zA-Z]/g, '')
+      .toUpperCase()
+      .slice(0, 1);
+
+    batch.set(doc(db, 'roster', memberId), {
+      legenda: cleanLegenda,
+      nomeGuerra: updated.nomeGuerra.trim().slice(0, 80),
+      grad: updated.grad.trim().slice(0, 20),
+      esp: updated.esp.trim().slice(0, 20),
+      ant: Number(updated.ant),
+      crtecCode: (updated.crtecCode || cleanLegenda).trim().slice(0, 10),
+      active: effectiveActive,
+      role: resolvedRole,
+      sup: updated.sup !== false,
+      fixo: Boolean(updated.fixo),
+      admin: resolvedAdmin,
+      excluso: isExcluso,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (emailLower && /^[^/]+@[^/]+\.[^/]+$/.test(emailLower)) {
+      const teamRef = doc(db, 'team_members', emailLower);
+      const existingTeam = await getDoc(teamRef);
+      if (existingTeam.exists()) {
+        batch.update(teamRef, {
+          legenda: cleanLegenda,
+          role: resolvedRole,
+          active: isBootstrapAdminEmail(emailLower) ? true : effectiveActive,
+          admin: resolvedAdmin,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(teamRef, {
+          emailLower,
+          legenda: cleanLegenda,
+          role: resolvedRole,
+          active: isBootstrapAdminEmail(emailLower) ? true : effectiveActive,
+          admin: resolvedAdmin,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  }
+
+  for (const ch of validChanges) {
+    batch.update(doc(db, 'roster_changes', ch.id), {
+      applied: true,
+      appliedAt: serverTimestamp(),
+      appliedBy: appliedByName.trim().slice(0, 120),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+    return validChanges.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'roster_changes/apply');
+  }
+}
+
+export interface DatabaseBackupPayload {
+  formatVersion: 1;
+  app: 'escala-tiop-bsb';
+  projectId: string;
+  databaseId: string;
+  exportedAt: string;
+  exportedBy: string;
+  counts: Record<string, number>;
+  collections: Record<string, Record<string, Record<string, unknown>>>;
+}
+
+export interface DatabaseRestoreResult {
+  restoredCount: number;
+  errorCount: number;
+  perCollection: Record<string, number>;
+  errors: string[];
+}
+
+function serializeFirestoreValue(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (value instanceof Timestamp) {
+    return {
+      __firestoreType: 'timestamp',
+      iso: value.toDate().toISOString(),
+      seconds: value.seconds,
+      nanoseconds: value.nanoseconds,
+    };
+  }
+  if (value instanceof Date) {
+    return {
+      __firestoreType: 'timestamp',
+      iso: value.toISOString(),
+      seconds: Math.floor(value.getTime() / 1000),
+      nanoseconds: (value.getTime() % 1000) * 1_000_000,
+    };
+  }
+  if (Array.isArray(value)) {
+    return value.map(serializeFirestoreValue);
+  }
+  if (typeof value === 'object') {
+    const maybeTs = value as {
+      toDate?: () => Date;
+      seconds?: unknown;
+      nanoseconds?: unknown;
+    };
+    if (typeof maybeTs.toDate === 'function') {
+      const d = maybeTs.toDate();
+      return {
+        __firestoreType: 'timestamp',
+        iso: d.toISOString(),
+        seconds:
+          typeof maybeTs.seconds === 'number'
+            ? maybeTs.seconds
+            : Math.floor(d.getTime() / 1000),
+        nanoseconds:
+          typeof maybeTs.nanoseconds === 'number' ? maybeTs.nanoseconds : 0,
+      };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = serializeFirestoreValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function deserializeFirestoreValue(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.map(deserializeFirestoreValue);
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    if (obj.__firestoreType === 'timestamp') {
+      if (
+        typeof obj.seconds === 'number' &&
+        typeof obj.nanoseconds === 'number'
+      ) {
+        return new Timestamp(obj.seconds, obj.nanoseconds);
+      }
+      if (typeof obj.iso === 'string') {
+        const dt = new Date(obj.iso);
+        if (!Number.isNaN(dt.getTime())) {
+          return Timestamp.fromDate(dt);
+        }
+      }
+      return serverTimestamp();
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      out[k] = deserializeFirestoreValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+const CORE_EXPORT_COLLECTIONS = new Set<string>([
+  'settings',
+  'service_24h',
+  'roster',
+  'roster_private',
+  'team_members',
+  'months',
+  'unavailabilities',
+  'permutas',
+]);
+
+export async function exportFullDatabaseBackup(
+  exportedBy: string
+): Promise<DatabaseBackupPayload> {
+  const collectionsData: Record<string, Record<string, Record<string, unknown>>> =
+    {};
+  const counts: Record<string, number> = {};
+
+  for (const colName of ALL_BACKUP_COLLECTIONS) {
+    try {
+      const snap = await getDocs(collection(db, colName));
+      const docsMap: Record<string, Record<string, unknown>> = {};
+      snap.forEach((docSnap) => {
+        docsMap[docSnap.id] = serializeFirestoreValue(
+          docSnap.data()
+        ) as Record<string, unknown>;
+      });
+      collectionsData[colName] = docsMap;
+      counts[colName] = snap.size;
+    } catch (err) {
+      if (CORE_EXPORT_COLLECTIONS.has(colName)) {
+        handleFirestoreError(err, OperationType.LIST, colName);
+      }
+      collectionsData[colName] = {};
+      counts[colName] = 0;
+    }
+  }
+
+  return {
+    formatVersion: 1,
+    app: 'escala-tiop-bsb',
+    projectId: firebaseConfig.projectId || '',
+    databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+    exportedAt: new Date().toISOString(),
+    exportedBy: (exportedBy || auth.currentUser?.email || '').trim(),
+    counts,
+    collections: collectionsData,
+  };
+}
+
+export async function restoreDatabaseBackup(
+  payload: DatabaseBackupPayload,
+  selectedCollections: RestorableCollectionName[]
+): Promise<DatabaseRestoreResult> {
+  const currentUid = auth.currentUser?.uid || '';
+  const perCollection: Record<string, number> = {};
+  const errors: string[] = [];
+  let restoredCount = 0;
+
+  for (const colName of selectedCollections) {
+    const docsMap = payload.collections?.[colName];
+    if (!docsMap || typeof docsMap !== 'object') {
+      perCollection[colName] = 0;
+      continue;
+    }
+
+    let colRestored = 0;
+    for (const [docId, rawDoc] of Object.entries(docsMap)) {
+      if (!rawDoc || typeof rawDoc !== 'object') continue;
+      try {
+        const ref = doc(db, colName, docId);
+        const restored = deserializeFirestoreValue(rawDoc) as Record<
+          string,
+          unknown
+        >;
+
+        if (colName === 'team_members') {
+          const emailKey = docId.trim().toLowerCase();
+          const existingSnap = await getDoc(ref);
+          const safeData: Record<string, unknown> = {
+            ...restored,
+            emailLower: emailKey,
+            updatedAt: serverTimestamp(),
+          };
+          if (isBootstrapAdminEmail(emailKey)) {
+            safeData.active = true;
+            safeData.admin = true;
+            safeData.role = 'admin';
+          }
+          if (existingSnap.exists()) {
+            const existingCreatedAt = existingSnap.data().createdAt;
+            safeData.createdAt = existingCreatedAt ?? serverTimestamp();
+          } else {
+            safeData.createdAt = serverTimestamp();
+          }
+          await setDoc(ref, safeData);
+        } else if (colName === 'roster_changes') {
+          const existingSnap = await getDoc(ref);
+          const safeData: Record<string, unknown> = {
+            ...restored,
+            createdByUid: existingSnap.exists()
+              ? existingSnap.data().createdByUid || currentUid
+              : currentUid,
+            createdAt: existingSnap.exists()
+              ? existingSnap.data().createdAt ?? serverTimestamp()
+              : serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(ref, safeData);
+        } else if (colName === 'unavailabilities') {
+          const existingSnap = await getDoc(ref);
+          if (existingSnap.exists()) {
+            const prev = existingSnap.data();
+            const safeData: Record<string, unknown> = {
+              ...restored,
+              createdByUid: prev.createdByUid || restored.createdByUid || currentUid,
+              createdAt: prev.createdAt ?? serverTimestamp(),
+              updatedAt: serverTimestamp(),
+              situation:
+                prev.situation === 'confirmado'
+                  ? 'confirmado'
+                  : restored.situation || 'confirmado',
+            };
+            await setDoc(ref, safeData);
+          } else {
+            const safeData: Record<string, unknown> = {
+              ...restored,
+              createdByUid: currentUid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+              situation:
+                restored.situation === 'previsto' ? 'previsto' : 'confirmado',
+              status:
+                restored.status === 'pending' ? 'pending' : 'approved',
+              adminNote:
+                typeof restored.adminNote === 'string'
+                  ? restored.adminNote
+                  : '',
+            };
+            delete safeData.updatedByName;
+            await setDoc(ref, safeData);
+          }
+        } else {
+          const safeData: Record<string, unknown> = {
+            ...restored,
+            updatedAt: serverTimestamp(),
+          };
+          if (colName === 'months') {
+            safeData.monthKey = docId;
+          }
+          await setDoc(ref, safeData);
+        }
+
+        colRestored++;
+        restoredCount++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`${colName}/${docId}: ${msg.slice(0, 140)}`);
+      }
+    }
+    perCollection[colName] = colRestored;
+  }
+
+  return {
+    restoredCount,
+    errorCount: errors.length,
+    perCollection,
+    errors,
+  };
+}
+
 
 

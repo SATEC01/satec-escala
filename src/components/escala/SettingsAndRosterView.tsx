@@ -2,11 +2,19 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Save, Plus, Trash2, GripVertical } from 'lucide-react';
 import type {
   GlobalSettings,
+  RosterChangePatch,
+  RosterChangeRecord,
   RosterFull,
   Service24hConfig,
 } from '../../types/escala';
 import { isBootstrapAdminEmail } from '../../lib/auth';
 import { Service24hView } from './Service24hView';
+import { DatabaseBackupCard } from './DatabaseBackupCard';
+import { ScheduledRosterChangesCard } from './ScheduledRosterChangesCard';
+import type {
+  DatabaseRestoreResult,
+  RestorableCollectionName,
+} from '../../lib/firestoreService';
 
 interface UnlinkedDbAccount {
   source: 'team_members' | 'admins';
@@ -20,15 +28,45 @@ interface UnlinkedDbAccount {
 interface SettingsAndRosterViewProps {
   settings: GlobalSettings;
   roster: RosterFull[];
+  rosterChanges: RosterChangeRecord[];
   service24hConfig: Service24hConfig;
   unlinkedDbAccounts?: UnlinkedDbAccount[];
   isAdmin: boolean;
   canManageUsers: boolean;
+  userEmail?: string;
   onSaveSettings: (updated: GlobalSettings) => Promise<void>;
   onSaveService24h: (updated: Service24hConfig) => Promise<void>;
   onSaveMember: (member: RosterFull) => Promise<void>;
+  onArchiveMember: (member: RosterFull) => Promise<void>;
   onDeleteMember: (memberId: string, email?: string) => Promise<void>;
   onReorderRoster: (ordered: RosterFull[]) => Promise<void>;
+  onCreateRosterChange: (payload: {
+    effectiveMonth: string;
+    memberId: string;
+    memberLabel: string;
+    changes: RosterChangePatch;
+    note: string;
+  }) => Promise<void>;
+  onUpdateRosterChange: (
+    id: string,
+    payload: {
+      effectiveMonth: string;
+      memberId: string;
+      memberLabel: string;
+      changes: RosterChangePatch;
+      note: string;
+    }
+  ) => Promise<void>;
+  onDeleteRosterChange: (id: string) => Promise<void>;
+  onApplyRosterChanges: (changes: RosterChangeRecord[]) => Promise<void>;
+  onBackupExported?: (info: {
+    totalDocs: number;
+    filename: string;
+  }) => Promise<void>;
+  onBackupRestored?: (info: {
+    result: DatabaseRestoreResult;
+    collections: RestorableCollectionName[];
+  }) => Promise<void>;
 }
 
 function formatSaveError(err: unknown): string {
@@ -47,15 +85,24 @@ function formatSaveError(err: unknown): string {
 export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   settings,
   roster,
+  rosterChanges,
   service24hConfig,
   unlinkedDbAccounts = [],
   isAdmin,
   canManageUsers,
+  userEmail = '',
   onSaveSettings,
   onSaveService24h,
   onSaveMember,
-  onDeleteMember,
+  onArchiveMember,
+  onDeleteMember: _onDeleteMember,
   onReorderRoster,
+  onCreateRosterChange,
+  onUpdateRosterChange,
+  onDeleteRosterChange,
+  onApplyRosterChanges,
+  onBackupExported,
+  onBackupRestored,
 }) => {
   const [draftSettings, setDraftSettings] = useState<GlobalSettings>(settings);
   const [savingSection, setSavingSection] = useState<
@@ -67,6 +114,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   } | null>(null);
 
   const [orderedRoster, setOrderedRoster] = useState<RosterFull[]>(roster);
+  const [showExcluded, setShowExcluded] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
@@ -89,9 +137,23 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     setOrderedRoster(roster);
   }, [roster]);
 
+  const excludedCount = useMemo(
+    () => orderedRoster.filter((m) => Boolean(m.excluso)).length,
+    [orderedRoster]
+  );
+
+  const visibleRoster = useMemo(
+    () =>
+      showExcluded
+        ? orderedRoster
+        : orderedRoster.filter((m) => !Boolean(m.excluso)),
+    [orderedRoster, showExcluded]
+  );
+
   const supervisorByLegenda = useMemo(() => {
     const map = new Map<string, RosterFull>();
     for (const m of orderedRoster) {
+      if (m.excluso) continue;
       const key = m.legenda.trim().toUpperCase();
       if (key) map.set(key, m);
     }
@@ -102,6 +164,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     () =>
       orderedRoster.filter(
         (m) =>
+          !m.excluso &&
           m.active &&
           m.sup !== false &&
           m.fixo !== false &&
@@ -197,18 +260,43 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     setMemberError(null);
     setRosterMsg(null);
     try {
-      await onDeleteMember(editingMember.id, editingMember.email);
+      await onArchiveMember(editingMember);
       setEditingMember(null);
       setConfirmDelete(false);
       setRosterMsg({
         type: 'success',
-        text: 'Usuário removido da base de dados.',
+        text: 'Usuário marcado como excluso (acesso revogado e histórico preservado).',
       });
-      setTimeout(() => setRosterMsg(null), 4000);
+      setTimeout(() => setRosterMsg(null), 5000);
     } catch (err) {
       setMemberError(formatSaveError(err));
     } finally {
       setIsDeletingMember(false);
+    }
+  };
+
+  const handleReactivateFromModal = async () => {
+    if (!canManageUsers || !editingMember) return;
+    setIsSavingMember(true);
+    setMemberError(null);
+    setRosterMsg(null);
+    try {
+      await onSaveMember({
+        ...editingMember,
+        excluso: false,
+        active: true,
+      });
+      setEditingMember(null);
+      setConfirmDelete(false);
+      setRosterMsg({
+        type: 'success',
+        text: 'Usuário reativado na base de dados.',
+      });
+      setTimeout(() => setRosterMsg(null), 5000);
+    } catch (err) {
+      setMemberError(formatSaveError(err));
+    } finally {
+      setIsSavingMember(false);
     }
   };
 
@@ -288,16 +376,29 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 : 'Somente usuários administradores podem cadastrar, editar ou reordenar usuários.'}
             </p>
           </div>
-          {canManageUsers && (
-            <button
-              type="button"
-              onClick={handleAddNewMember}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Adicionar usuário</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {excludedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowExcluded((v) => !v)}
+                className="px-3 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                {showExcluded
+                  ? `Ocultar excluídos (${excludedCount})`
+                  : `Mostrar excluídos (${excludedCount})`}
+              </button>
+            )}
+            {canManageUsers && (
+              <button
+                type="button"
+                onClick={handleAddNewMember}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar usuário</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {rosterMsg && (
@@ -334,7 +435,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {orderedRoster.map((m) => {
+              {visibleRoster.map((m) => {
                 const isBootstrap = isBootstrapAdminEmail(m.email);
                 const isMemberAdmin = isBootstrap || Boolean(m.admin);
                 const isEscalante = isMemberAdmin || m.role === 'admin';
@@ -382,6 +483,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                         ? 'opacity-40 bg-slate-100'
                         : isDragOver
                         ? 'bg-teal-50/70 outline outline-1 outline-teal-500'
+                        : m.excluso
+                        ? 'opacity-60 bg-slate-50/80 text-slate-400 hover:bg-slate-50'
                         : !m.active
                         ? 'bg-slate-50/60 text-slate-400 hover:bg-slate-50'
                         : 'hover:bg-slate-50'
@@ -402,11 +505,19 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       {m.grad} {m.esp}
                     </td>
                     <td className="py-2.5 px-3 font-medium text-slate-900">
-                      <span>{m.nomeGuerra}</span>
-                      {!m.active && (
-                        <span className="ml-1.5 text-[10px] text-slate-400 font-normal">
-                          Inativo
+                      <span className={m.excluso ? 'line-through text-slate-500' : ''}>
+                        {m.nomeGuerra}
+                      </span>
+                      {m.excluso ? (
+                        <span className="ml-1.5 text-[10px] text-rose-600 font-semibold">
+                          (Excluso)
                         </span>
+                      ) : (
+                        !m.active && (
+                          <span className="ml-1.5 text-[10px] text-slate-400 font-normal">
+                            Inativo
+                          </span>
+                        )
                       )}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-slate-600">
@@ -419,7 +530,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       {canManageUsers ? (
                         <select
                           value={isMemberAdmin ? 'sim' : 'nao'}
-                          disabled={isBootstrap || isRowBusy}
+                          disabled={isBootstrap || isRowBusy || Boolean(m.excluso)}
                           onMouseDown={(e) => e.stopPropagation()}
                           onChange={(e) => {
                             const nextAdmin = e.target.value === 'sim';
@@ -459,7 +570,12 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       {canManageUsers ? (
                         <select
                           value={isEscalante ? 'sim' : 'nao'}
-                          disabled={isBootstrap || isMemberAdmin || isRowBusy}
+                          disabled={
+                            isBootstrap ||
+                            isMemberAdmin ||
+                            isRowBusy ||
+                            Boolean(m.excluso)
+                          }
                           onMouseDown={(e) => e.stopPropagation()}
                           onChange={(e) =>
                             void handleInlineFieldUpdate(m, {
@@ -500,7 +616,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       {canManageUsers ? (
                         <select
                           value={isSup ? 'sim' : 'nao'}
-                          disabled={isRowBusy}
+                          disabled={isRowBusy || Boolean(m.excluso)}
                           onMouseDown={(e) => e.stopPropagation()}
                           onChange={(e) =>
                             void handleInlineFieldUpdate(m, {
@@ -541,7 +657,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       ) : canManageUsers ? (
                         <select
                           value={isFixo ? 'sim' : 'nao'}
-                          disabled={isRowBusy}
+                          disabled={isRowBusy || Boolean(m.excluso)}
                           onMouseDown={(e) => e.stopPropagation()}
                           onChange={(e) =>
                             void handleInlineFieldUpdate(m, {
@@ -656,6 +772,17 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* 1b. Movimentações Programadas */}
+      <ScheduledRosterChangesCard
+        roster={orderedRoster}
+        rosterChanges={rosterChanges}
+        canManageUsers={canManageUsers}
+        onCreateChange={onCreateRosterChange}
+        onUpdateChange={onUpdateRosterChange}
+        onDeleteChange={onDeleteRosterChange}
+        onApplyChanges={onApplyRosterChanges}
+      />
 
       {/* 2. Parâmetros da Unidade */}
       <form
@@ -1013,6 +1140,15 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
         </div>
       </section>
 
+      {/* 6. Backup da Base de Dados (somente Administrador) */}
+      {canManageUsers && (
+        <DatabaseBackupCard
+          userEmail={userEmail}
+          onExported={onBackupExported}
+          onRestored={onBackupRestored}
+        />
+      )}
+
       {/* Edit/Add Member Modal */}
       {canManageUsers && editingMember && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
@@ -1249,10 +1385,22 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 <span>Fixo na escala</span>
               </label>
 
-              <label className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
+              <label
+                className={`inline-flex items-center gap-2 whitespace-nowrap ${
+                  editingMember.excluso
+                    ? 'opacity-50 cursor-not-allowed'
+                    : 'cursor-pointer'
+                }`}
+                title={
+                  editingMember.excluso
+                    ? 'Usuário excluso (arquivado) — use Reativar usuário abaixo'
+                    : 'Define se o usuário tem acesso e aparece na escala'
+                }
+              >
                 <input
                   type="checkbox"
-                  checked={editingMember.active}
+                  disabled={Boolean(editingMember.excluso)}
+                  checked={!editingMember.excluso && editingMember.active}
                   onChange={(e) =>
                     setEditingMember({
                       ...editingMember,
@@ -1265,6 +1413,15 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
               </label>
             </div>
 
+            {editingMember.excluso && (
+              <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-xs">
+                Este usuário está marcado como <strong>excluso</strong> (acesso
+                revogado, histórico preservado). Clique em{' '}
+                <strong>Reativar usuário</strong> abaixo caso deseje restaurá-lo
+                na lista ativa.
+              </div>
+            )}
+
             {memberError && (
               <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs break-words">
                 {memberError}
@@ -1273,8 +1430,20 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
               <div>
-                {isExistingMember && !isBootstrapMember && (
-                  confirmDelete ? (
+                {isExistingMember &&
+                  !isBootstrapMember &&
+                  (editingMember.excluso ? (
+                    <button
+                      type="button"
+                      disabled={isSavingMember}
+                      onClick={() => void handleReactivateFromModal()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer disabled:opacity-50"
+                    >
+                      <span>
+                        {isSavingMember ? 'Reativando...' : 'Reativar usuário'}
+                      </span>
+                    </button>
+                  ) : confirmDelete ? (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -1282,7 +1451,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                         onClick={() => void handleDeleteFromModal()}
                         className="px-3 py-2 font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
                       >
-                        {isDeletingMember ? 'Removendo...' : 'Confirmar remoção'}
+                        {isDeletingMember ? 'Excluindo...' : 'Confirmar exclusão'}
                       </button>
                       <button
                         type="button"
@@ -1295,14 +1464,14 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   ) : (
                     <button
                       type="button"
+                      title="Marca como excluso, revoga o acesso e preserva todo o histórico"
                       onClick={() => setConfirmDelete(true)}
                       className="inline-flex items-center gap-1.5 px-3 py-2 font-medium text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remover</span>
+                      <span>Excluir</span>
                     </button>
-                  )
-                )}
+                  ))}
               </div>
 
               <div className="flex items-center gap-2.5 ml-auto">

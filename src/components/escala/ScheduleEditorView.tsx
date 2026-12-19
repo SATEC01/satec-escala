@@ -5,6 +5,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   History,
+  Trash2,
+  Loader2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
@@ -29,6 +32,8 @@ import {
 interface ScheduleEditorViewProps {
   schedule: MonthlySchedule;
   prevMonthSchedule: MonthlySchedule | null;
+  isLatestMonth: boolean;
+  latestMonthLabel?: string;
   roster: RosterMember[];
   settings: GlobalSettings;
   unavailabilities: UnavailabilityRecord[];
@@ -39,11 +44,18 @@ interface ScheduleEditorViewProps {
     updated: MonthlySchedule,
     auditInfo?: { category: AuditLogCategory; message: string }
   ) => Promise<void>;
+  onDeleteSchedule: (
+    target: MonthlySchedule,
+    options: { clearCalendars: boolean; onProgress?: (msg: string) => void }
+  ) => Promise<void>;
+  onOpenQuantitative?: () => void;
 }
 
 export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   schedule,
   prevMonthSchedule,
+  isLatestMonth,
+  latestMonthLabel,
   roster,
   settings,
   unavailabilities,
@@ -51,6 +63,8 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   isAdmin,
   userLegenda,
   onSaveSchedule,
+  onDeleteSchedule,
+  onOpenQuantitative,
 }) => {
   const [draftDays, setDraftDays] = useState<DayScheduleRow[]>(schedule.days);
   const [draftNotes, setDraftNotes] = useState(schedule.notes);
@@ -61,11 +75,46 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [clearCalendarsOnDelete, setClearCalendarsOnDelete] = useState(
+    () => schedule.status === 'published'
+  );
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteProgress, setDeleteProgress] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const hasConfiguredCalendars = Boolean(
+    settings.agendaConviteId.trim() || settings.agendaEscalaId.trim()
+  );
+  const requiresTypedConfirm = schedule.status !== 'draft';
+  const monthLabel = `${MONTH_NAMES_PT[schedule.month - 1]}/${schedule.year}`;
+
   const activeRoster = useMemo(
     () =>
       roster.filter((m) => m.active && m.sup !== false && m.legenda.trim() !== ''),
     [roster]
   );
+
+  const { totalQuotasAllocated, quotaGap } = useMemo(() => {
+    const quotaByLeg = new Map(
+      schedule.quotas.map((q) => [
+        q.legenda.trim().toUpperCase(),
+        Number(q.targetShifts) || 0,
+      ])
+    );
+    const allocated = activeRoster.reduce(
+      (sum, m) => sum + (quotaByLeg.get(m.legenda.trim().toUpperCase()) ?? 0),
+      0
+    );
+    return {
+      totalQuotasAllocated: allocated,
+      quotaGap: schedule.daysInMonth - allocated,
+    };
+  }, [schedule.quotas, schedule.daysInMonth, activeRoster]);
+
+  const isQuantitativoUnclosed =
+    schedule.status === 'draft' && quotaGap !== 0;
 
   const workingSchedule: MonthlySchedule = useMemo(
     () => ({
@@ -202,6 +251,50 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     setTimeout(() => setSaveFeedback(null), 3000);
   };
 
+  const openDeleteModal = () => {
+    if (!isAdmin || !isLatestMonth) return;
+    setClearCalendarsOnDelete(
+      schedule.status === 'published' && hasConfiguredCalendars
+    );
+    setDeleteConfirmInput('');
+    setDeleteError(null);
+    setDeleteProgress(null);
+    setDeleteModalOpen(true);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!isAdmin || !isLatestMonth) return;
+    if (
+      requiresTypedConfirm &&
+      deleteConfirmInput.trim().toUpperCase() !== 'EXCLUIR'
+    ) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    setDeleteProgress(
+      clearCalendarsOnDelete && hasConfiguredCalendars
+        ? 'Conectando ao Google Calendar...'
+        : 'Excluindo escala mensal...'
+    );
+    try {
+      await onDeleteSchedule(schedule, {
+        clearCalendars: clearCalendarsOnDelete && hasConfiguredCalendars,
+        onProgress: (msg) => setDeleteProgress(msg),
+      });
+      setDeleteModalOpen(false);
+    } catch (err: unknown) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir esta escala.'
+      );
+    } finally {
+      setIsDeleting(false);
+      setDeleteProgress(null);
+    }
+  };
+
   const getCellStyle = (
     value: string,
     conflicts: ReturnType<typeof getSlotConflicts>
@@ -221,6 +314,224 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     }
     return 'bg-white border-slate-200 text-slate-900';
   };
+
+  const deleteModalNode = isAdmin && deleteModalOpen && (
+    <div className="no-print fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+      <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4 text-xs">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-red-50 border border-red-200 flex items-center justify-center text-red-700 shrink-0">
+            <Trash2 className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Excluir escala de {monthLabel}?
+            </h3>
+            <p className="text-slate-600 mt-1 leading-relaxed">
+              Esta ação remove permanentemente o documento desta competência
+              (cotas, dias preenchidos e foto do efetivo). Depois você poderá
+              recriá-la pelo botão <strong>+ Novo mês</strong>.
+            </p>
+          </div>
+        </div>
+
+        {schedule.status === 'published' && (
+          <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-950 space-y-2.5">
+            <div className="font-semibold flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>Esta escala já foi publicada.</span>
+            </div>
+            {hasConfiguredCalendars && (
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={isDeleting}
+                  checked={clearCalendarsOnDelete}
+                  onChange={(e) => setClearCalendarsOnDelete(e.target.checked)}
+                  className="mt-0.5 rounded border-amber-400 text-teal-700"
+                />
+                <span className="leading-snug">
+                  Remover também os eventos de <strong>{monthLabel}</strong> das
+                  agendas do Google Calendar (Convite e Escala).
+                </span>
+              </label>
+            )}
+          </div>
+        )}
+
+        {schedule.status === 'draft' && hasConfiguredCalendars && (
+          <label className="flex items-start gap-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={isDeleting}
+              checked={clearCalendarsOnDelete}
+              onChange={(e) => setClearCalendarsOnDelete(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-teal-700"
+            />
+            <span className="leading-snug">
+              Remover também eventuais eventos de <strong>{monthLabel}</strong>{' '}
+              nas agendas do Google Calendar.
+            </span>
+          </label>
+        )}
+
+        {requiresTypedConfirm && (
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">
+              Digite <span className="font-mono font-bold">EXCLUIR</span> para
+              confirmar:
+            </label>
+            <input
+              type="text"
+              disabled={isDeleting}
+              value={deleteConfirmInput}
+              onChange={(e) => setDeleteConfirmInput(e.target.value)}
+              placeholder="EXCLUIR"
+              className="w-full px-3 py-2 font-mono uppercase rounded-lg border border-slate-200 focus:outline-none focus:border-red-500"
+            />
+          </div>
+        )}
+
+        {deleteProgress && (
+          <div className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-700">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-700 shrink-0" />
+            <span>{deleteProgress}</span>
+          </div>
+        )}
+
+        {deleteError && (
+          <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 break-words">
+            {deleteError}
+          </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+          <button
+            type="button"
+            disabled={isDeleting}
+            onClick={() => setDeleteModalOpen(false)}
+            className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={
+              isDeleting ||
+              (requiresTypedConfirm &&
+                deleteConfirmInput.trim().toUpperCase() !== 'EXCLUIR')
+            }
+            onClick={() => void handleConfirmDelete()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{isDeleting ? 'Excluindo...' : 'Confirmar exclusão'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (isQuantitativoUnclosed) {
+    return (
+      <div className="space-y-5">
+        <div className="rounded-xl border border-amber-300 bg-white p-6 sm:p-8 max-w-2xl mx-auto space-y-5">
+          <div className="flex items-start gap-3.5">
+            <div className="w-10 h-10 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700 shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900">
+                  Quantitativo de {monthLabel} ainda não fechado
+                </h2>
+                <span className="inline-flex items-center px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-[11px] font-semibold text-amber-800">
+                  Rascunho
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {isAdmin
+                  ? quotaGap > 0
+                    ? `Ainda faltam ${quotaGap} ${
+                        quotaGap === 1 ? 'serviço' : 'serviços'
+                      } sem cobertura definida nas cotas. Feche a distribuição na aba Quantitativo (definindo quem cobrirá os buracos) para liberar a montagem da escala.`
+                    : `As cotas atuais somam ${Math.abs(quotaGap)} ${
+                        Math.abs(quotaGap) === 1
+                          ? 'serviço a mais'
+                          : 'serviços a mais'
+                      } do que os ${
+                        schedule.daysInMonth
+                      } dias do mês. Ajuste o total na aba Quantitativo para liberar a montagem da escala.`
+                  : 'A escala deste mês ainda está em fase de definição do quantitativo pelo escalante.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+            <div>
+              <span className="block text-[11px] text-slate-500">
+                Turnos do mês
+              </span>
+              <span className="font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {schedule.daysInMonth}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-slate-500">
+                Distribuído nas cotas
+              </span>
+              <span className="font-mono text-lg font-bold text-slate-900 tabular-nums">
+                {totalQuotasAllocated}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-slate-500">
+                Saldo de cobertura
+              </span>
+              <span className="font-mono text-lg font-bold text-red-700 tabular-nums">
+                {quotaGap > 0
+                  ? `Faltam ${quotaGap}`
+                  : `Sobra ${Math.abs(quotaGap)}`}
+              </span>
+            </div>
+          </div>
+
+          {isAdmin && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={openDeleteModal}
+                disabled={!isLatestMonth}
+                title={
+                  isLatestMonth
+                    ? `Excluir a escala de ${monthLabel}`
+                    : latestMonthLabel
+                    ? `Somente a última competência criada (${latestMonthLabel}) pode ser excluída.`
+                    : 'Somente a última competência criada pode ser excluída.'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-white"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Excluir mês</span>
+              </button>
+
+              {onOpenQuantitative && (
+                <button
+                  type="button"
+                  onClick={onOpenQuantitative}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Ir para Quantitativo</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {deleteModalNode}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -262,6 +573,23 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
 
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={openDeleteModal}
+              disabled={isSaving || !isLatestMonth}
+              title={
+                isLatestMonth
+                  ? `Excluir a escala de ${monthLabel}`
+                  : latestMonthLabel
+                  ? `Somente a última competência criada (${latestMonthLabel}) pode ser excluída.`
+                  : 'Somente a última competência criada pode ser excluída.'
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-white"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Excluir mês</span>
+            </button>
+
             <button
               type="button"
               onClick={handleRestoreSaved}
@@ -515,7 +843,8 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                               const isIndOption = isBlockedForDutyOnDate(
                                 dayIso,
                                 m.legenda,
-                                unavailabilities
+                                unavailabilities,
+                                m.id
                               ).blocked;
                               return (
                                 <option
@@ -671,6 +1000,8 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
           </div>
         </section>
       </div>
+
+      {deleteModalNode}
     </div>
   );
 };

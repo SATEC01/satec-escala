@@ -6,6 +6,8 @@ import type {
   MemberMonthQuota,
   MemberMonthStats,
   MonthlySchedule,
+  RosterChangePatch,
+  RosterChangeRecord,
   RosterFull,
   RosterMember,
   UnavailabilityRecord,
@@ -221,12 +223,26 @@ export function isUnavailabilityActive(u: UnavailabilityRecord): boolean {
   return u.status !== 'rejected' && u.status !== 'cancelled';
 }
 
+export function matchesUnavailabilityMember(
+  u: UnavailabilityRecord,
+  legenda: string,
+  memberId?: string
+): boolean {
+  if (memberId && u.memberId) {
+    return u.memberId === memberId;
+  }
+  const leg = legenda.trim().toUpperCase();
+  if (!leg) return false;
+  return u.legenda.trim().toUpperCase() === leg;
+}
+
 const EVE_BLOCKING_REASONS = new Set(['Férias', 'Curso', 'Missão']);
 
 export function isBlockedForDutyOnDate(
   iso: string,
   legenda: string,
-  unavailabilities: UnavailabilityRecord[] = []
+  unavailabilities: UnavailabilityRecord[] = [],
+  memberId?: string
 ): {
   blocked: boolean;
   isEveBlock: boolean;
@@ -234,12 +250,14 @@ export function isBlockedForDutyOnDate(
   record?: UnavailabilityRecord;
 } {
   const leg = legenda.trim().toUpperCase();
-  if (!leg) return { blocked: false, isEveBlock: false, isVacationEve: false };
+  if (!leg && !memberId) {
+    return { blocked: false, isEveBlock: false, isVacationEve: false };
+  }
 
   const direct = unavailabilities.find(
     (u) =>
       isUnavailabilityActive(u) &&
-      u.legenda.trim().toUpperCase() === leg &&
+      matchesUnavailabilityMember(u, leg, memberId) &&
       u.startDate <= iso &&
       iso <= u.endDate
   );
@@ -257,7 +275,7 @@ export function isBlockedForDutyOnDate(
     (u) =>
       isUnavailabilityActive(u) &&
       EVE_BLOCKING_REASONS.has(u.reason) &&
-      u.legenda.trim().toUpperCase() === leg &&
+      matchesUnavailabilityMember(u, leg, memberId) &&
       u.startDate === nextIso
   );
   if (eveNextDay) {
@@ -554,7 +572,12 @@ export function buildAgendaEvents(
 ): AgendaEventDraft[] {
   const memberByLeg = new Map<string, RosterFull>();
   for (const m of roster) {
-    memberByLeg.set(m.legenda.toUpperCase(), m);
+    const leg = m.legenda.trim().toUpperCase();
+    if (!leg) continue;
+    const prev = memberByLeg.get(leg);
+    if (!prev || (!prev.active && m.active) || (prev.excluso && !m.excluso)) {
+      memberByLeg.set(leg, m);
+    }
   }
 
   const events: AgendaEventDraft[] = [];
@@ -616,3 +639,309 @@ export function buildIcsFileContent(
   lines.push('END:VCALENDAR');
   return lines.join('\r\n');
 }
+
+export function isRosterMemberActive(m: RosterMember): boolean {
+  return Boolean(m.active) && !Boolean(m.excluso);
+}
+
+export function sanitizeRosterSnapshot(roster: RosterMember[]): RosterMember[] {
+  return [...roster]
+    .map((m) => ({
+      id: String(m.id || ''),
+      legenda: String(m.legenda || '').trim().toUpperCase().slice(0, 1),
+      nomeGuerra: String(m.nomeGuerra || '').trim().slice(0, 80),
+      grad: String(m.grad || '').trim().slice(0, 20),
+      esp: String(m.esp || '').trim().slice(0, 20),
+      ant: Number(m.ant ?? 99),
+      crtecCode: String(m.crtecCode || m.legenda || '').trim().slice(0, 10),
+      active: Boolean(m.active) && !Boolean(m.excluso),
+      sup: m.sup !== false,
+      fixo: m.fixo !== false,
+      excluso: Boolean(m.excluso),
+    }))
+    .sort((a, b) => a.ant - b.ant);
+}
+
+export function applyPatchToRosterMember<T extends RosterMember>(
+  member: T,
+  patch: RosterChangePatch
+): T {
+  const next: T = { ...member };
+  if (patch.excluso !== undefined) {
+    next.excluso = patch.excluso;
+    if (patch.excluso) {
+      next.active = false;
+    }
+  }
+  if (patch.active !== undefined && !next.excluso) {
+    next.active = patch.active;
+  }
+  if (patch.sup !== undefined) next.sup = patch.sup;
+  if (patch.fixo !== undefined) next.fixo = patch.fixo;
+  if (patch.legenda !== undefined) {
+    next.legenda = patch.legenda.trim().toUpperCase().slice(0, 1);
+  }
+  if (patch.grad !== undefined) next.grad = patch.grad.trim().slice(0, 20);
+  if (patch.ant !== undefined && Number.isFinite(patch.ant)) {
+    next.ant = Math.min(999, Math.max(0, Math.round(patch.ant)));
+  }
+  if (patch.crtecCode !== undefined) {
+    next.crtecCode = patch.crtecCode.trim().slice(0, 10);
+  }
+  return next;
+}
+
+export function projectRosterForMonth<T extends RosterMember>(
+  monthKey: string,
+  baseRoster: T[],
+  rosterChanges: RosterChangeRecord[] = []
+): { roster: T[]; appliedChanges: RosterChangeRecord[] } {
+  const pending = rosterChanges
+    .filter((c) => !c.applied && c.effectiveMonth <= monthKey)
+    .sort((a, b) => {
+      const mCmp = a.effectiveMonth.localeCompare(b.effectiveMonth);
+      if (mCmp !== 0) return mCmp;
+      return a.id.localeCompare(b.id);
+    });
+
+  if (pending.length === 0) {
+    return {
+      roster: [...baseRoster].sort((a, b) => a.ant - b.ant),
+      appliedChanges: [],
+    };
+  }
+
+  const byId = new Map<string, T>();
+  const cloned = baseRoster.map((m) => {
+    const copy = { ...m };
+    byId.set(copy.id, copy);
+    return copy;
+  });
+
+  const appliedChanges: RosterChangeRecord[] = [];
+  for (const ch of pending) {
+    const existing = byId.get(ch.memberId);
+    if (!existing) continue;
+    const updated = applyPatchToRosterMember(existing, ch.changes);
+    byId.set(ch.memberId, updated);
+    const idx = cloned.findIndex((m) => m.id === ch.memberId);
+    if (idx >= 0) cloned[idx] = updated;
+    appliedChanges.push(ch);
+  }
+
+  cloned.sort((a, b) => a.ant - b.ant);
+  return { roster: cloned, appliedChanges };
+}
+
+export function resolveRosterForMonth(
+  monthKey: string,
+  baseRoster: RosterMember[],
+  rosterChanges: RosterChangeRecord[] = [],
+  schedule?: MonthlySchedule | null
+): {
+  roster: RosterMember[];
+  appliedChanges: RosterChangeRecord[];
+  source: 'snapshot' | 'projected';
+} {
+  if (schedule?.rosterSnapshot && schedule.rosterSnapshot.length > 0) {
+    return {
+      roster: [...schedule.rosterSnapshot].sort((a, b) => a.ant - b.ant),
+      appliedChanges: [],
+      source: 'snapshot',
+    };
+  }
+  const projected = projectRosterForMonth(monthKey, baseRoster, rosterChanges);
+  return {
+    ...projected,
+    source: 'projected',
+  };
+}
+
+export function findDuplicateActiveLegendas(
+  roster: RosterMember[]
+): Array<{ legenda: string; members: RosterMember[] }> {
+  const groups = new Map<string, RosterMember[]>();
+  for (const m of roster) {
+    if (!isRosterMemberActive(m) || m.sup === false) continue;
+    const leg = m.legenda.trim().toUpperCase();
+    if (!leg) continue;
+    const list = groups.get(leg) || [];
+    list.push(m);
+    groups.set(leg, list);
+  }
+  const duplicates: Array<{ legenda: string; members: RosterMember[] }> = [];
+  for (const [legenda, members] of groups.entries()) {
+    if (members.length > 1) {
+      duplicates.push({ legenda, members });
+    }
+  }
+  return duplicates;
+}
+
+export function formatRosterChangeSummary(changes: RosterChangePatch): string {
+  const parts: string[] = [];
+  if (changes.excluso === true) {
+    parts.push('Excluir (arquivar)');
+  } else if (changes.excluso === false) {
+    parts.push('Reativar cadastro');
+  }
+  if (changes.active === true) parts.push('Ativar');
+  if (changes.active === false && changes.excluso !== true) {
+    parts.push('Desativar');
+  }
+  if (changes.sup === true && changes.fixo === true) {
+    parts.push('Supervisor Fixo');
+  } else if (changes.sup === true && changes.fixo === false) {
+    parts.push('Supervisor Expediente');
+  } else {
+    if (changes.sup === false) parts.push('Não concorre (Sup: Não)');
+    if (changes.sup === true) parts.push('Supervisor (Sim)');
+    if (changes.fixo === true) parts.push('Passar para Fixo');
+    if (changes.fixo === false) parts.push('Passar para Expediente');
+  }
+  if (changes.legenda !== undefined) {
+    parts.push(
+      changes.legenda ? `Legenda → ${changes.legenda}` : 'Remover legenda'
+    );
+  }
+  if (changes.grad !== undefined) {
+    parts.push(`Grad. → ${changes.grad || '—'}`);
+  }
+  if (changes.ant !== undefined) {
+    parts.push(`Ant. → ${changes.ant}`);
+  }
+  if (changes.crtecCode !== undefined) {
+    parts.push(`CRTEC → ${changes.crtecCode || '—'}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Sem alterações';
+}
+
+export function areRostersStructurallyEqual(
+  a: RosterMember[],
+  b: RosterMember[]
+): boolean {
+  const sa = sanitizeRosterSnapshot(a);
+  const sb = sanitizeRosterSnapshot(b);
+  if (sa.length !== sb.length) return false;
+  for (let i = 0; i < sa.length; i++) {
+    const ma = sa[i];
+    const mb = sb[i];
+    if (
+      ma.id !== mb.id ||
+      ma.legenda !== mb.legenda ||
+      ma.nomeGuerra !== mb.nomeGuerra ||
+      ma.grad !== mb.grad ||
+      ma.ant !== mb.ant ||
+      ma.active !== mb.active ||
+      ma.sup !== mb.sup ||
+      ma.fixo !== mb.fixo ||
+      Boolean(ma.excluso) !== Boolean(mb.excluso) ||
+      ma.crtecCode !== mb.crtecCode
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Calcula a distribuição inicial das cotas mensais:
+ * - Apenas supervisores Fixos recebem serviços (até baseShifts, descontando 1 a cada
+ *   unavailPerShift dias indisponíveis e respeitando a folga mínima entre turnos).
+ * - Supervisores de Expediente iniciam sempre com 0 (definidos manualmente pelo escalante).
+ */
+export function computeFixedDistributionQuotas(params: {
+  year: number;
+  month: number;
+  daysInMonth: number;
+  roster: RosterMember[];
+  unavailabilities: UnavailabilityRecord[];
+  baseShifts: number;
+  unavailPerShift: number;
+  minRestShifts: number;
+}): MemberMonthQuota[] {
+  const {
+    year,
+    month,
+    daysInMonth,
+    roster,
+    unavailabilities,
+    baseShifts,
+    unavailPerShift,
+    minRestShifts,
+  } = params;
+
+  const effectiveBase = Math.max(0, Math.round(baseShifts || 0));
+  const effectiveDivisor = Math.max(1, Math.round(unavailPerShift || 4));
+  const minDayStep = Math.max(2, Math.round(minRestShifts || 2) + 1);
+
+  const activeSupervisors = roster
+    .filter(
+      (m) =>
+        isRosterMemberActive(m) && m.sup !== false && m.legenda.trim() !== ''
+    )
+    .sort((a, b) => a.ant - b.ant);
+
+  const fixoIndices: number[] = [];
+  const allocated: number[] = activeSupervisors.map((member, idx) => {
+    const isFixo = member.fixo !== false;
+    if (!isFixo) return 0;
+
+    fixoIndices.push(idx);
+    const upperLeg = member.legenda.trim().toUpperCase();
+    let unavailDays = 0;
+    let maxPossible = 0;
+    let lastDutyDay = -minDayStep;
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = formatIsoDate(year, month, d);
+      const hasUnavail = unavailabilities.some(
+        (u) =>
+          isUnavailabilityActive(u) &&
+          matchesUnavailabilityMember(u, upperLeg, member.id) &&
+          u.startDate <= iso &&
+          iso <= u.endDate
+      );
+      if (hasUnavail) unavailDays++;
+
+      const { blocked } = isBlockedForDutyOnDate(
+        iso,
+        upperLeg,
+        unavailabilities,
+        member.id
+      );
+      if (!blocked && d - lastDutyDay >= minDayStep) {
+        maxPossible++;
+        lastDutyDay = d;
+      }
+    }
+
+    const discount = Math.floor(unavailDays / effectiveDivisor);
+    return Math.min(maxPossible, Math.max(0, effectiveBase - discount));
+  });
+
+  let fixoSum = fixoIndices.reduce((sum, idx) => sum + allocated[idx], 0);
+  while (fixoSum > daysInMonth) {
+    let maxVal = 0;
+    for (const idx of fixoIndices) {
+      if (allocated[idx] > maxVal) maxVal = allocated[idx];
+    }
+    if (maxVal <= 0) break;
+
+    for (let i = fixoIndices.length - 1; i >= 0 && fixoSum > daysInMonth; i--) {
+      const idx = fixoIndices[i];
+      if (allocated[idx] === maxVal && allocated[idx] > 0) {
+        allocated[idx] -= 1;
+        fixoSum -= 1;
+      }
+    }
+  }
+
+  return activeSupervisors.map((m, idx) => ({
+    legenda: m.legenda,
+    targetShifts: allocated[idx],
+    restrictionNote: '',
+    unavailableDays: [],
+  }));
+}
+

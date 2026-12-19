@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type {
   MonthlySchedule,
+  RosterChangeRecord,
   RosterMember,
   UnavailabilityReason,
   UnavailabilityRecord,
@@ -19,19 +20,24 @@ import {
   addDaysIso,
   formatIsoDate,
   formatMonthKey,
+  formatRosterChangeSummary,
   getBrazilHolidayName,
   getDaysInMonth,
   getWeekdayLowerPt,
   isBlockedForDutyOnDate,
+  isRosterMemberActive,
   isUnavailabilityActive,
   isWeekendDay,
+  matchesUnavailabilityMember,
   MONTH_ABBR_PT,
   MONTH_NAMES_PT,
+  resolveRosterForMonth,
 } from '../../lib/scheduleEngine';
 
 interface PreviewProjectionViewProps {
   months: MonthlySchedule[];
   roster: RosterMember[];
+  rosterChanges: RosterChangeRecord[];
   unavailabilities: UnavailabilityRecord[];
   maxSvc: number;
   minRestShifts: number;
@@ -196,7 +202,7 @@ function computeMonthProjection(params: {
         const iso = dayIsos[d - 1];
         const hasReal = activeRealUnavails.some(
           (u) =>
-            u.legenda.trim().toUpperCase() === upperLeg &&
+            matchesUnavailabilityMember(u, upperLeg, member.id) &&
             u.startDate <= iso &&
             iso <= u.endDate
         );
@@ -211,7 +217,12 @@ function computeMonthProjection(params: {
         if (hasSim && !hasReal) simUnavailDays++;
         if (hasReal || hasSim) totalUnavailDays++;
 
-        const blockInfo = isBlockedForDutyOnDate(iso, upperLeg, combinedUnavails);
+        const blockInfo = isBlockedForDutyOnDate(
+          iso,
+          upperLeg,
+          combinedUnavails,
+          member.id
+        );
         if (!blockInfo.blocked) {
           availableLegendasPerDay[d - 1].add(upperLeg);
           if (d - lastDutyDay >= minDayStep) {
@@ -229,7 +240,7 @@ function computeMonthProjection(params: {
       const monthAbsences: SupervisorProjectionRow['monthAbsences'] = [];
 
       for (const u of activeRealUnavails) {
-        if (u.legenda.trim().toUpperCase() !== upperLeg) continue;
+        if (!matchesUnavailabilityMember(u, upperLeg, member.id)) continue;
         if (u.endDate < monthStartIso || u.startDate > monthEndIso) continue;
         const clampedStart = u.startDate < monthStartIso ? monthStartIso : u.startDate;
         const clampedEnd = u.endDate > monthEndIso ? monthEndIso : u.endDate;
@@ -357,6 +368,7 @@ function computeMonthProjection(params: {
 export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
   months,
   roster,
+  rosterChanges,
   unavailabilities,
   maxSvc,
   minRestShifts,
@@ -364,19 +376,23 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
   const effectiveMaxSvc = Math.max(1, Math.round(maxSvc || 7));
   const effectiveMinRest = Math.max(1, Math.round(minRestShifts || 2));
 
+  const scheduleByMonthKey = useMemo(
+    () => new Map(months.map((m) => [m.monthKey, m])),
+    [months]
+  );
+
   // Build 1-year horizon from current date (current month through +12 months)
   const horizonMonths = useMemo<HorizonMonth[]>(() => {
     const now = new Date();
     const baseYear = now.getFullYear();
     const baseMonth = now.getMonth(); // 0-indexed
-    const scheduleMap = new Map(months.map((m) => [m.monthKey, m]));
     const list: HorizonMonth[] = [];
     for (let offset = 0; offset <= 12; offset++) {
       const dt = new Date(baseYear, baseMonth + offset, 1);
       const y = dt.getFullYear();
       const m = dt.getMonth() + 1;
       const key = formatMonthKey(y, m);
-      const existing = scheduleMap.get(key);
+      const existing = scheduleByMonthKey.get(key);
       list.push({
         year: y,
         month: m,
@@ -386,7 +402,7 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
       });
     }
     return list;
-  }, [months]);
+  }, [scheduleByMonthKey]);
 
   // Default to the next month without a created schedule within the 1-year limit
   const defaultMonthKey = useMemo(() => {
@@ -425,34 +441,46 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
     Math.max(1, baseShifts || effectiveMaxSvc)
   );
 
+  // Resolve month-specific effective roster (snapshot if schedule exists with snapshot, else projected movements)
+  const resolvedSelectedRoster = useMemo(
+    () =>
+      resolveRosterForMonth(
+        activeHorizon.monthKey,
+        roster,
+        rosterChanges,
+        scheduleByMonthKey.get(activeHorizon.monthKey)
+      ),
+    [activeHorizon.monthKey, roster, rosterChanges, scheduleByMonthKey]
+  );
+
   // Only active fixed supervisors participate in capacity/buraco projections
   const fixedRoster = useMemo(
     () =>
-      roster
+      resolvedSelectedRoster.roster
         .filter(
           (m) =>
-            m.active &&
+            isRosterMemberActive(m) &&
             m.sup !== false &&
             m.fixo !== false &&
             m.legenda.trim() !== ''
         )
         .sort((a, b) => a.ant - b.ant),
-    [roster]
+    [resolvedSelectedRoster]
   );
 
   // Active Expediente supervisors (displayed for decision support, excluded from fixed math)
   const expedienteRoster = useMemo(
     () =>
-      roster
+      resolvedSelectedRoster.roster
         .filter(
           (m) =>
-            m.active &&
+            isRosterMemberActive(m) &&
             m.sup !== false &&
             m.fixo === false &&
             m.legenda.trim() !== ''
         )
         .sort((a, b) => a.ant - b.ant),
-    [roster]
+    [resolvedSelectedRoster]
   );
 
   // Simulator state (client-side only; never persisted)
@@ -519,13 +547,28 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
     if (found) selectMonthAndSyncForm(found.monthKey);
   };
 
-  // 12-month overview projections (using current params + active simulations)
+  // 12-month overview projections (using each month's resolved roster + current params + active simulations)
   const horizonSummaries = useMemo(() => {
     return horizonMonths.map((h) => {
+      const resolvedMonth = resolveRosterForMonth(
+        h.monthKey,
+        roster,
+        rosterChanges,
+        scheduleByMonthKey.get(h.monthKey)
+      );
+      const monthFixedRoster = resolvedMonth.roster
+        .filter(
+          (m) =>
+            isRosterMemberActive(m) &&
+            m.sup !== false &&
+            m.fixo !== false &&
+            m.legenda.trim() !== ''
+        )
+        .sort((a, b) => a.ant - b.ant);
       const proj = computeMonthProjection({
         year: h.year,
         month: h.month,
-        fixedRoster,
+        fixedRoster: monthFixedRoster,
         realUnavailabilities: unavailabilities,
         simulatedAbsences,
         baseShifts: clampedBaseShifts,
@@ -537,11 +580,14 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
         buracos: proj.buracos,
         surplus: proj.surplus,
         hasCriticalWindow: proj.criticalWindows.length > 0,
+        hasScheduledChanges: resolvedMonth.appliedChanges.length > 0,
       };
     });
   }, [
     horizonMonths,
-    fixedRoster,
+    roster,
+    rosterChanges,
+    scheduleByMonthKey,
     unavailabilities,
     simulatedAbsences,
     clampedBaseShifts,
@@ -702,7 +748,7 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
         const iso = formatIsoDate(selectedYear, selectedMonth, d);
         const hasDirect = activeRealUnavails.some(
           (u) =>
-            u.legenda.trim().toUpperCase() === upperLeg &&
+            matchesUnavailabilityMember(u, upperLeg, member.id) &&
             u.startDate <= iso &&
             iso <= u.endDate
         );
@@ -711,7 +757,8 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
         const blockInfo = isBlockedForDutyOnDate(
           iso,
           upperLeg,
-          activeRealUnavails
+          activeRealUnavails,
+          member.id
         );
         if (!blockInfo.blocked) {
           availableDays++;
@@ -721,7 +768,7 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
 
       const monthAbsences: SupervisorProjectionRow['monthAbsences'] = [];
       for (const u of activeRealUnavails) {
-        if (u.legenda.trim().toUpperCase() !== upperLeg) continue;
+        if (!matchesUnavailabilityMember(u, upperLeg, member.id)) continue;
         if (u.endDate < monthStartIso || u.startDate > monthEndIso) continue;
         const clampedStart =
           u.startDate < monthStartIso ? monthStartIso : u.startDate;
@@ -768,7 +815,9 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
             </h2>
             {activeHorizon.hasSchedule ? (
               <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                Escala já criada
+                {resolvedSelectedRoster.source === 'snapshot'
+                  ? 'Escala já criada · efetivo congelado'
+                  : 'Escala já criada'}
               </span>
             ) : (
               <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
@@ -816,6 +865,29 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Scheduled Roster Changes Applied to Selected Month */}
+      {resolvedSelectedRoster.appliedChanges.length > 0 && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 text-xs text-indigo-950">
+          <span className="font-semibold">
+            Efetivo projetado com{' '}
+            {resolvedSelectedRoster.appliedChanges.length}{' '}
+            {resolvedSelectedRoster.appliedChanges.length === 1
+              ? 'movimentação programada'
+              : 'movimentações programadas'}
+            :{' '}
+          </span>
+          <span className="text-indigo-900">
+            {resolvedSelectedRoster.appliedChanges
+              .map(
+                (chg) =>
+                  `${chg.memberLabel} (${formatRosterChangeSummary(chg.changes)})`
+              )
+              .join('; ')}
+            .
+          </span>
+        </div>
+      )}
 
       {/* 12-Month Outlook Strip */}
       <div className="rounded-xl border border-slate-200 bg-white p-3.5">
@@ -1691,12 +1763,14 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
                       const realBlock = isBlockedForDutyOnDate(
                         iso,
                         row.legenda,
-                        activeRealUnavails
+                        activeRealUnavails,
+                        row.member.id
                       );
                       const fullBlock = isBlockedForDutyOnDate(
                         iso,
                         row.legenda,
-                        combinedUnavailsForMatrix
+                        combinedUnavailsForMatrix,
+                        row.member.id
                       );
 
                       let cellClass = 'bg-white';
@@ -1802,7 +1876,8 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
                           const realBlock = isBlockedForDutyOnDate(
                             iso,
                             row.legenda,
-                            activeRealUnavails
+                            activeRealUnavails,
+                            row.member.id
                           );
 
                           let cellClass = 'bg-white';

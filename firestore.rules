@@ -168,7 +168,7 @@ service cloud.firestore {
 
     function isValidRosterMember(data) {
       return data.keys().hasAll(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'role', 'sup', 'fixo', 'admin', 'updatedAt'])
+        && data.keys().hasOnly(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'role', 'sup', 'fixo', 'admin', 'excluso', 'updatedAt'])
         && data.legenda is string && data.legenda.size() <= 1 && data.legenda.matches('^[A-Z]?$')
         && data.nomeGuerra is string && data.nomeGuerra.size() >= 1 && data.nomeGuerra.size() <= 80
         && data.grad is string && data.grad.size() <= 20
@@ -180,6 +180,7 @@ service cloud.firestore {
         && (!('sup' in data) || data.sup is bool)
         && (!('fixo' in data) || data.fixo is bool)
         && (!('admin' in data) || data.admin is bool)
+        && (!('excluso' in data) || data.excluso is bool)
         && data.updatedAt is timestamp;
     }
 
@@ -202,7 +203,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'monthKey', 'year', 'month', 'daysInMonth', 'status',
           'days', 'quotas', 'hasOriginalSnapshot', 'originalDays',
-          'notes', 'baseShifts', 'unavailPerShift', 'publishedAt', 'publishedBy',
+          'notes', 'baseShifts', 'unavailPerShift', 'rosterSnapshot',
+          'publishedAt', 'publishedBy',
           'updatedAt', 'updatedBy'
         ])
         && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
@@ -220,6 +222,7 @@ service cloud.firestore {
         && data.notes is string && data.notes.size() <= 2000
         && (!('baseShifts' in data) || (data.baseShifts is number && data.baseShifts >= 0 && data.baseShifts <= 31))
         && (!('unavailPerShift' in data) || (data.unavailPerShift is number && (data.unavailPerShift == 4 || data.unavailPerShift == 5)))
+        && (!('rosterSnapshot' in data) || (data.rosterSnapshot is list && data.rosterSnapshot.size() <= 60 && (data.rosterSnapshot.size() == 0 || data.rosterSnapshot[0] is map)))
         && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 40))
         && (!('publishedBy' in data) || (data.publishedBy is string && data.publishedBy.size() <= 200))
         && data.updatedAt is timestamp
@@ -268,10 +271,11 @@ service cloud.firestore {
           'status', 'adminNote', 'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'legenda', 'startDate', 'endDate', 'reason', 'situation', 'details',
+          'legenda', 'memberId', 'startDate', 'endDate', 'reason', 'situation', 'details',
           'status', 'adminNote', 'createdByUid', 'createdByName', 'updatedByName', 'createdAt', 'updatedAt'
         ])
         && data.legenda is string && data.legenda.size() >= 1 && data.legenda.size() <= 8
+        && (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128))
         && data.startDate is string && data.startDate.size() == 10 && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.endDate is string && data.endDate.size() == 10 && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.endDate >= data.startDate
@@ -310,9 +314,9 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'type', 'requesterUid', 'requesterEmail', 'requesterName', 'requesterLegenda',
+          'type', 'requesterUid', 'requesterEmail', 'requesterName', 'requesterLegenda', 'requesterMemberId',
           'fromMonthKey', 'fromDay', 'fromDate',
-          'targetLegenda', 'targetName', 'targetEmail',
+          'targetLegenda', 'targetMemberId', 'targetName', 'targetEmail',
           'toMonthKey', 'toDay', 'toDate',
           'reason', 'status',
           'respondedByUid', 'respondedByName', 'respondedByRole', 'responseNote',
@@ -325,10 +329,12 @@ service cloud.firestore {
         && data.requesterEmail is string && data.requesterEmail.size() <= 200
         && data.requesterName is string && data.requesterName.size() <= 100
         && data.requesterLegenda is string && data.requesterLegenda.size() >= 1 && data.requesterLegenda.size() <= 8
+        && (!('requesterMemberId' in data) || (data.requesterMemberId is string && data.requesterMemberId.size() <= 128))
         && data.fromMonthKey is string && data.fromMonthKey.size() == 7 && data.fromMonthKey.matches('^[0-9]{4}-[0-9]{2}$')
         && data.fromDay is number && data.fromDay >= 1 && data.fromDay <= 31
         && data.fromDate is string && data.fromDate.size() == 10 && data.fromDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.targetLegenda is string && data.targetLegenda.size() >= 1 && data.targetLegenda.size() <= 8
+        && (!('targetMemberId' in data) || (data.targetMemberId is string && data.targetMemberId.size() <= 128))
         && data.targetLegenda != data.requesterLegenda
         && data.targetName is string && data.targetName.size() <= 100
         && data.targetEmail is string && data.targetEmail.size() <= 200
@@ -374,6 +380,39 @@ service cloud.firestore {
         && data.token is string && data.token.size() >= 10 && data.token.size() <= 500
         && data.platform is string && data.platform.size() <= 60
         && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRosterChange(data) {
+      return data.keys().hasAll([
+          'effectiveMonth', 'memberId', 'memberLabel', 'changes',
+          'note', 'applied', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'effectiveMonth', 'memberId', 'memberLabel', 'changes',
+          'note', 'applied', 'appliedAt', 'appliedBy',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.effectiveMonth is string && data.effectiveMonth.size() == 7 && data.effectiveMonth.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128
+        && data.memberLabel is string && data.memberLabel.size() <= 120
+        && data.changes is map
+        && data.changes.keys().hasOnly(['active', 'excluso', 'sup', 'fixo', 'legenda', 'grad', 'ant', 'crtecCode'])
+        && (!('active' in data.changes) || data.changes.active is bool)
+        && (!('excluso' in data.changes) || data.changes.excluso is bool)
+        && (!('sup' in data.changes) || data.changes.sup is bool)
+        && (!('fixo' in data.changes) || data.changes.fixo is bool)
+        && (!('legenda' in data.changes) || (data.changes.legenda is string && data.changes.legenda.size() <= 1 && data.changes.legenda.matches('^[A-Z]?$')))
+        && (!('grad' in data.changes) || (data.changes.grad is string && data.changes.grad.size() <= 20))
+        && (!('ant' in data.changes) || (data.changes.ant is number && data.changes.ant >= 0 && data.changes.ant <= 999))
+        && (!('crtecCode' in data.changes) || (data.changes.crtecCode is string && data.changes.crtecCode.size() <= 10))
+        && data.note is string && data.note.size() <= 300
+        && data.applied is bool
+        && (!('appliedAt' in data) || data.appliedAt is timestamp)
+        && (!('appliedBy' in data) || (data.appliedBy is string && data.appliedBy.size() <= 120))
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -444,6 +483,21 @@ service cloud.firestore {
         && isValidRosterPrivate(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(memberId) && isSuperAdmin();
+    }
+
+    match /roster_changes/{changeId} {
+      allow get: if isValidId(changeId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(changeId) && isSuperAdmin()
+        && isValidRosterChange(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(changeId) && isSuperAdmin()
+        && isValidRosterChange(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(changeId) && isSuperAdmin();
     }
 
     match /months/{monthKey} {

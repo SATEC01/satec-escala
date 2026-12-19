@@ -1,25 +1,39 @@
 import React, { useMemo, useState } from 'react';
-import { Save, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+  Save,
+  CheckCircle2,
+  AlertCircle,
+  Lock,
+  RefreshCw,
+} from 'lucide-react';
 import type {
   AuditLogCategory,
   MemberMonthQuota,
   MonthlySchedule,
+  RosterChangeRecord,
   RosterMember,
   UnavailabilityRecord,
 } from '../../types/escala';
 import { UNAVAILABILITY_REASONS } from '../../types/escala';
 import {
+  areRostersStructurallyEqual,
   formatIsoDate,
   getWeekdayNumber,
   isBlockedForDutyOnDate,
+  isRosterMemberActive,
   isUnavailabilityActive,
   isWeekendDay,
+  matchesUnavailabilityMember,
   MONTH_NAMES_PT,
+  projectRosterForMonth,
+  sanitizeRosterSnapshot,
 } from '../../lib/scheduleEngine';
 
 interface QuantitativeViewProps {
   schedule: MonthlySchedule;
   roster: RosterMember[];
+  baseRoster?: RosterMember[];
+  rosterChanges?: RosterChangeRecord[];
   unavailabilities: UnavailabilityRecord[];
   maxSvc: number;
   minRestShifts: number;
@@ -33,6 +47,8 @@ interface QuantitativeViewProps {
 export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
   schedule,
   roster,
+  baseRoster,
+  rosterChanges = [],
   unavailabilities,
   maxSvc,
   minRestShifts,
@@ -44,7 +60,9 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
 
   const activeRoster = useMemo(
     () =>
-      roster.filter((m) => m.active && m.sup !== false && m.legenda.trim() !== ''),
+      roster.filter(
+        (m) => isRosterMemberActive(m) && m.sup !== false && m.legenda.trim() !== ''
+      ),
     [roster]
   );
 
@@ -74,14 +92,129 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
     return Math.min(effectiveMaxSvc, Math.max(1, Math.round(initial)));
   });
   const [unavailPerShift, setUnavailPerShift] = useState<4 | 5>(() =>
-    schedule.unavailPerShift === 4 ? 4 : 5
+    schedule.unavailPerShift === 5 ? 5 : 4
   );
 
   const [isSaving, setIsSaving] = useState(false);
+  const [isUpdatingSnapshot, setIsUpdatingSnapshot] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'warning';
     message: string;
   } | null>(null);
+
+  const hasSnapshot = Boolean(
+    schedule.rosterSnapshot && schedule.rosterSnapshot.length > 0
+  );
+
+  const projectedRosterFromBase = useMemo(() => {
+    if (!baseRoster) return null;
+    return projectRosterForMonth(schedule.monthKey, baseRoster, rosterChanges)
+      .roster;
+  }, [baseRoster, schedule.monthKey, rosterChanges]);
+
+  const snapshotDiffersFromProjected = useMemo(() => {
+    if (
+      schedule.status !== 'draft' ||
+      !hasSnapshot ||
+      !projectedRosterFromBase
+    ) {
+      return false;
+    }
+    return !areRostersStructurallyEqual(
+      schedule.rosterSnapshot!,
+      projectedRosterFromBase
+    );
+  }, [
+    schedule.status,
+    hasSnapshot,
+    schedule.rosterSnapshot,
+    projectedRosterFromBase,
+  ]);
+
+  const handleFreezeSnapshot = async () => {
+    if (!isAdmin) return;
+    setIsUpdatingSnapshot(true);
+    setFeedback(null);
+    try {
+      const snapshot = sanitizeRosterSnapshot(roster);
+      const monthLabel = `${MONTH_NAMES_PT[schedule.month - 1]}/${schedule.year}`;
+      await onSaveSchedule(
+        {
+          ...schedule,
+          rosterSnapshot: snapshot,
+        },
+        {
+          category: 'escala',
+          message: `Congelou a foto do efetivo da escala de ${monthLabel} (${snapshot.length} registros).`,
+        }
+      );
+      setFeedback({
+        type: 'success',
+        message:
+          'Efetivo do mês congelado! Alterações futuras de usuários não afetarão esta escala.',
+      });
+    } finally {
+      setIsUpdatingSnapshot(false);
+    }
+  };
+
+  const handleRefreshSnapshot = async () => {
+    if (!isAdmin || !projectedRosterFromBase) return;
+    setIsUpdatingSnapshot(true);
+    setFeedback(null);
+    try {
+      const nextSnapshot = sanitizeRosterSnapshot(projectedRosterFromBase);
+      const nextActiveSup = nextSnapshot.filter(
+        (m) =>
+          isRosterMemberActive(m) &&
+          m.sup !== false &&
+          m.legenda.trim() !== ''
+      );
+      const oldByLeg = new Map(
+        quotas.map((q) => [q.legenda.toUpperCase(), q])
+      );
+      const oldLegByMemberId = new Map(
+        (schedule.rosterSnapshot || []).map((m) => [
+          m.id,
+          m.legenda.trim().toUpperCase(),
+        ])
+      );
+      const nextQuotas: MemberMonthQuota[] = nextActiveSup.map((m) => {
+        const direct = oldByLeg.get(m.legenda.toUpperCase());
+        const prevLeg = oldLegByMemberId.get(m.id);
+        const byPrevLeg = prevLeg ? oldByLeg.get(prevLeg) : undefined;
+        const found = direct || byPrevLeg;
+        return found
+          ? { ...found, legenda: m.legenda }
+          : {
+              legenda: m.legenda,
+              targetShifts: 0,
+              restrictionNote: '',
+              unavailableDays: [],
+            };
+      });
+      const monthLabel = `${MONTH_NAMES_PT[schedule.month - 1]}/${schedule.year}`;
+      await onSaveSchedule(
+        {
+          ...schedule,
+          rosterSnapshot: nextSnapshot,
+          quotas: nextQuotas,
+        },
+        {
+          category: 'escala',
+          message: `Atualizou o efetivo congelado do rascunho de ${monthLabel} com base no cadastro/movimentações programadas.`,
+        }
+      );
+      setQuotas(nextQuotas);
+      setFeedback({
+        type: 'success',
+        message:
+          'Efetivo do rascunho atualizado! Revise as cotas e clique em "Distribuir" se necessário.',
+      });
+    } finally {
+      setIsUpdatingSnapshot(false);
+    }
+  };
 
   const totalNeeded = schedule.daysInMonth;
   const totalAllocated = quotas.reduce(
@@ -93,12 +226,13 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
   const getUnavailableDaysCount = (legenda: string): number => {
     let count = 0;
     const upperLeg = legenda.toUpperCase();
+    const memberId = memberByLeg.get(upperLeg)?.id;
     for (let d = 1; d <= schedule.daysInMonth; d++) {
       const iso = formatIsoDate(schedule.year, schedule.month, d);
       const hasActive = unavailabilities.some(
         (u) =>
           isUnavailabilityActive(u) &&
-          u.legenda.toUpperCase() === upperLeg &&
+          matchesUnavailabilityMember(u, upperLeg, memberId) &&
           u.startDate <= iso &&
           iso <= u.endDate
       );
@@ -107,17 +241,20 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
     return count;
   };
 
-  // Máximo de serviços possíveis respeitando dias livres (incluindo véspera de férias) e folga mínima configurada
+  // Máximo de serviços possíveis respeitando dias livres (incluindo véspera de férias/curso/missão) e folga mínima configurada
   const getMaxPossibleShifts = (legenda: string): number => {
     let maxPossible = 0;
+    const upperLeg = legenda.toUpperCase();
+    const memberId = memberByLeg.get(upperLeg)?.id;
     const minDayStep = effectiveMinRest + 1;
     let lastDutyDay = -minDayStep;
     for (let d = 1; d <= schedule.daysInMonth; d++) {
       const iso = formatIsoDate(schedule.year, schedule.month, d);
       const { blocked } = isBlockedForDutyOnDate(
         iso,
-        legenda,
-        unavailabilities
+        upperLeg,
+        unavailabilities,
+        memberId
       );
       if (!blocked && d - lastDutyDay >= minDayStep) {
         maxPossible++;
@@ -422,6 +559,52 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
         </div>
       </div>
 
+      {isAdmin && !hasSnapshot && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Esta escala ainda não tem a foto do efetivo congelada. Congele agora
+              para preservar este mês contra alterações futuras nos usuários.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isUpdatingSnapshot}
+            onClick={() => void handleFreezeSnapshot()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>
+              {isUpdatingSnapshot ? 'Congelando...' : 'Congelar efetivo do mês'}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {isAdmin && snapshotDiffersFromProjected && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-indigo-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <RefreshCw className="w-4 h-4 text-indigo-700 shrink-0" />
+            <span>
+              O efetivo atual ou as movimentações programadas até este mês diferem
+              da foto salva neste rascunho.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isUpdatingSnapshot}
+            onClick={() => void handleRefreshSnapshot()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>
+              {isUpdatingSnapshot ? 'Atualizando...' : 'Atualizar efetivo do mês'}
+            </span>
+          </button>
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`px-4 py-2.5 rounded-lg border text-xs font-medium ${
@@ -436,15 +619,23 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
 
       {/* Matrix Table */}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Cotas e mapa mensal de indisponibilidades
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Use &ldquo;Distribuir&rdquo; para calcular automaticamente as cotas
-            dos supervisores fixos e ajuste manualmente os supervisores de
-            Expediente.
-          </p>
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Cotas e mapa mensal de indisponibilidades
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Use &ldquo;Distribuir&rdquo; para calcular automaticamente as cotas
+              dos supervisores fixos e ajuste manualmente os supervisores de
+              Expediente.
+            </p>
+          </div>
+          {hasSnapshot && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+              <Lock className="w-3 h-3 text-teal-700" />
+              <span>Efetivo congelado ({schedule.rosterSnapshot!.length})</span>
+            </span>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -549,8 +740,11 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
                               const matching = unavailabilities.filter(
                                 (u) =>
                                   isUnavailabilityActive(u) &&
-                                  u.legenda.toUpperCase() ===
-                                    q.legenda.toUpperCase() &&
+                                  matchesUnavailabilityMember(
+                                    u,
+                                    q.legenda,
+                                    member?.id
+                                  ) &&
                                   u.startDate <= iso &&
                                   iso <= u.endDate
                               );
