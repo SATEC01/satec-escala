@@ -90,12 +90,19 @@
 @media print {
   @page {
     size: A4 portrait;
-    margin: 10mm;
+    margin: 7mm 8mm;
   }
 
+  html,
   body {
     background: #ffffff !important;
     color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .no-print {
@@ -103,9 +110,14 @@
   }
 
   .print-only-container {
+    width: 100% !important;
+    max-width: none !important;
     border: none !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }
