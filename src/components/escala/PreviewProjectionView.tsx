@@ -18,6 +18,7 @@ import type {
 } from '../../types/escala';
 import {
   addDaysIso,
+  countsForShiftDiscount,
   formatIsoDate,
   formatMonthKey,
   formatRosterChangeSummary,
@@ -202,12 +203,14 @@ function computeMonthProjection(params: {
         const iso = dayIsos[d - 1];
         const hasReal = activeRealUnavails.some(
           (u) =>
+            countsForShiftDiscount(u.reason) &&
             matchesUnavailabilityMember(u, upperLeg, member.id) &&
             u.startDate <= iso &&
             iso <= u.endDate
         );
         const hasSim = simRecords.some(
           (u) =>
+            countsForShiftDiscount(u.reason) &&
             u.legenda.trim().toUpperCase() === upperLeg &&
             u.startDate <= iso &&
             iso <= u.endDate
@@ -1495,29 +1498,47 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
                           <span className="text-slate-400">Disponível</span>
                         ) : (
                           <div className="flex flex-wrap gap-1.5">
-                            {row.monthAbsences.map((ab) => (
-                              <span
-                                key={ab.id}
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] ${
-                                  ab.source === 'simulado'
-                                    ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
-                                    : ab.source === 'confirmado'
-                                    ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                    : 'border-amber-200 bg-amber-50 text-amber-800'
-                                }`}
-                              >
-                                <span className="font-mono font-medium">
-                                  {formatCompactPeriod(ab.startDate, ab.endDate)}
+                            {row.monthAbsences.map((ab) => {
+                              const countsDiscount = countsForShiftDiscount(
+                                ab.reason
+                              );
+                              return (
+                                <span
+                                  key={ab.id}
+                                  title={
+                                    countsDiscount
+                                      ? undefined
+                                      : 'Bloqueia a data na escala, mas não gera desconto na quantidade de serviços.'
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] ${
+                                    ab.source === 'simulado'
+                                      ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                                      : !countsDiscount
+                                      ? 'border-slate-200 bg-slate-50 text-slate-600'
+                                      : ab.source === 'confirmado'
+                                      ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                      : 'border-amber-200 bg-amber-50 text-amber-800'
+                                  }`}
+                                >
+                                  <span className="font-mono font-medium">
+                                    {formatCompactPeriod(
+                                      ab.startDate,
+                                      ab.endDate
+                                    )}
+                                  </span>
+                                  <span>{ab.reason}</span>
+                                  {!countsDiscount && (
+                                    <span className="opacity-75">(s/ desc.)</span>
+                                  )}
+                                  {ab.source === 'previsto' && (
+                                    <span className="opacity-75">(Prev.)</span>
+                                  )}
+                                  {ab.source === 'simulado' && (
+                                    <span className="font-semibold">(Sim.)</span>
+                                  )}
                                 </span>
-                                <span>{ab.reason}</span>
-                                {ab.source === 'previsto' && (
-                                  <span className="opacity-75">(Prev.)</span>
-                                )}
-                                {ab.source === 'simulado' && (
-                                  <span className="font-semibold">(Sim.)</span>
-                                )}
-                              </span>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </td>

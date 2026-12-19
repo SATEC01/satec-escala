@@ -10,6 +10,7 @@ import type {
   RosterChangeRecord,
   RosterFull,
   RosterMember,
+  UnavailabilityReason,
   UnavailabilityRecord,
 } from '../types/escala';
 
@@ -844,10 +845,29 @@ export function areRostersStructurallyEqual(
   return true;
 }
 
+const NON_DISCOUNTING_REASONS = new Set<UnavailabilityReason>([
+  'TACF',
+  'Insp Sau',
+  'Pessoal',
+  'Outro',
+]);
+
+/**
+ * Retorna true se o motivo da indisponibilidade conta como afastamento para
+ * desconto na quantidade de serviços (C, F, M, A).
+ * Motivos T (TACF), I (Insp Sau), P (Pessoal) e O (Outro) bloqueiam a data
+ * na escala, mas não reduzem a meta de serviços.
+ */
+export function countsForShiftDiscount(
+  reason: UnavailabilityReason | string
+): boolean {
+  return !NON_DISCOUNTING_REASONS.has(reason as UnavailabilityReason);
+}
+
 /**
  * Calcula a distribuição inicial das cotas mensais:
  * - Apenas supervisores Fixos recebem serviços (até baseShifts, descontando 1 a cada
- *   unavailPerShift dias indisponíveis e respeitando a folga mínima entre turnos).
+ *   unavailPerShift dias de afastamento — excluindo T, I, P e O — e respeitando a folga mínima).
  * - Supervisores de Expediente iniciam sempre com 0 (definidos manualmente pelo escalante).
  */
 export function computeFixedDistributionQuotas(params: {
@@ -898,6 +918,7 @@ export function computeFixedDistributionQuotas(params: {
       const hasUnavail = unavailabilities.some(
         (u) =>
           isUnavailabilityActive(u) &&
+          countsForShiftDiscount(u.reason) &&
           matchesUnavailabilityMember(u, upperLeg, member.id) &&
           u.startDate <= iso &&
           iso <= u.endDate

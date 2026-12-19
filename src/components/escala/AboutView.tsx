@@ -1,0 +1,555 @@
+import React from 'react';
+import {
+  ArrowLeftRight,
+  CalendarClock,
+  CalendarDays,
+  CalendarOff,
+  CalendarRange,
+  CheckCircle2,
+  DatabaseBackup,
+  Info,
+  Lock,
+  Share2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Smartphone,
+  Users,
+} from 'lucide-react';
+import type { Service24hConfig } from '../../types/escala';
+
+interface AboutViewProps {
+  service24hConfig: Service24hConfig;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+}
+
+export const AboutView: React.FC<AboutViewProps> = ({
+  service24hConfig,
+  isAdmin,
+  isSuperAdmin,
+}) => {
+  const maxSvc = Math.max(1, Math.round(service24hConfig.maxSvc || 7));
+  const minRest = Math.max(1, Math.round(service24hConfig.minRestShifts || 2));
+  const currentRoleLabel = isSuperAdmin
+    ? 'Administrador'
+    : isAdmin
+    ? 'Escalante'
+    : 'Supervisor';
+
+  const sections = [
+    { id: 'perfis', label: 'Perfis de acesso' },
+    { id: 'fluxo', label: 'Fluxo mensal' },
+    { id: 'regras', label: 'Regras e cálculos' },
+    { id: 'permutas', label: 'Permutas' },
+    { id: 'efetivo', label: 'Efetivo e histórico' },
+    { id: 'dicas', label: 'App e segurança' },
+  ];
+
+  return (
+    <div className="space-y-6 max-w-5xl">
+      {/* Header */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-10 h-10 rounded-lg bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-700 shrink-0">
+              <Info className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold tracking-tight text-slate-900">
+                Sobre o Escala TIOP BSB
+              </h2>
+              <p className="text-xs text-slate-600 mt-1 leading-relaxed max-w-2xl">
+                Guia de referência rápida sobre o funcionamento, regras de
+                cálculo e rotinas operacionais da escala de Supervisores 24h da
+                TIOP.
+              </p>
+            </div>
+          </div>
+
+          <div className="text-right text-xs">
+            <span className="text-slate-500 block">Seu perfil atual</span>
+            <span className="font-semibold text-teal-800">
+              {currentRoleLabel}
+            </span>
+          </div>
+        </div>
+
+        {/* Quick Anchor Index */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-medium text-slate-500 mr-1">
+            Ir para:
+          </span>
+          {sections.map((sec) => (
+            <a
+              key={sec.id}
+              href={`#sobre-${sec.id}`}
+              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-800 border border-slate-200 hover:border-teal-200 rounded-md transition-colors"
+            >
+              {sec.label}
+            </a>
+          ))}
+        </div>
+      </div>
+
+      {/* 1. Perfis de Acesso */}
+      <section
+        id="sobre-perfis"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Perfis de acesso e permissões
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              O acesso é feito via conta Google (Gmail) previamente cadastrada no
+              efetivo.
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                <th className="py-2.5 px-5 w-40">Perfil</th>
+                <th className="py-2.5 px-5">O que pode fazer</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              <tr className={!isAdmin ? 'bg-teal-50/40' : ''}>
+                <td className="py-3 px-5 font-semibold text-slate-900 align-top whitespace-nowrap">
+                  Supervisor
+                  {!isAdmin && (
+                    <span className="block text-[10px] font-medium text-teal-700 mt-0.5">
+                      (seu perfil)
+                    </span>
+                  )}
+                </td>
+                <td className="py-3 px-5 text-slate-600 leading-relaxed">
+                  Consulta seus serviços na <strong>Home</strong> e na{' '}
+                  <strong>Escala Mensal</strong>, informa e edita suas próprias{' '}
+                  <strong>Indisponibilidades</strong>, solicita e aceita{' '}
+                  <strong>Permutas</strong>, registra ciência de permutas
+                  executadas pelo escalante e visualiza a aba{' '}
+                  <strong>Publicar</strong> e <strong>Configurações</strong>{' '}
+                  (somente leitura).
+                </td>
+              </tr>
+              <tr className={isAdmin && !isSuperAdmin ? 'bg-teal-50/40' : ''}>
+                <td className="py-3 px-5 font-semibold text-slate-900 align-top whitespace-nowrap">
+                  Escalante
+                  {isAdmin && !isSuperAdmin && (
+                    <span className="block text-[10px] font-medium text-teal-700 mt-0.5">
+                      (seu perfil)
+                    </span>
+                  )}
+                </td>
+                <td className="py-3 px-5 text-slate-600 leading-relaxed">
+                  Possui todas as funções do Supervisor, além de usar a{' '}
+                  <strong>Prévia</strong> (planejamento de 12 meses), criar ou
+                  excluir a última competência mensal, definir cotas no{' '}
+                  <strong>Quantitativo</strong>, montar e editar a{' '}
+                  <strong>Escala Mensal</strong>, gerenciar indisponibilidades da
+                  equipe, executar ou desfazer permutas, publicar no{' '}
+                  <strong>CRTEC / Google Agenda</strong> e ajustar parâmetros da
+                  unidade e do Serviço 24h.
+                </td>
+              </tr>
+              <tr className={isSuperAdmin ? 'bg-teal-50/40' : ''}>
+                <td className="py-3 px-5 font-semibold text-slate-900 align-top whitespace-nowrap">
+                  Administrador
+                  {isSuperAdmin && (
+                    <span className="block text-[10px] font-medium text-teal-700 mt-0.5">
+                      (seu perfil)
+                    </span>
+                  )}
+                </td>
+                <td className="py-3 px-5 text-slate-600 leading-relaxed">
+                  Acesso integral ao sistema: tudo do Escalante, mais cadastro,
+                  edição, ordenação de antiguidade e exclusão lógica de usuários,
+                  gestão de <strong>Movimentações Programadas</strong>,{' '}
+                  <strong>Backup / Restauração</strong> da base de dados e
+                  auditoria na aba <strong>Logs</strong>.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 2. Fluxo Mensal da Escala */}
+      <section
+        id="sobre-fluxo"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <CalendarDays className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Fluxo mensal de elaboração da escala
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Sequência recomendada desde o planejamento antecipado até a
+              publicação oficial.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <CalendarRange className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>1. Prévia (Horizonte de 12 meses)</span>
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Permite antecipar buracos nos meses futuros considerando apenas os
+              supervisores <strong>Fixos</strong>, indisponibilidades já
+              lançadas e eventuais movimentações programadas. Possui simulador
+              temporário de cursos, férias e missões (sem alterar o banco) e
+              exibe a disponibilidade do pessoal de Expediente para apoio.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <SlidersHorizontal className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>2. Criar mês e fechar o Quantitativo</span>
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Ao clicar em <strong>+ Novo mês</strong>, o sistema congela a foto
+              do efetivo daquele mês e calcula automaticamente as cotas dos{' '}
+              <strong>Fixos</strong>, deixando o <strong>Expediente</strong>{' '}
+              zerado. No <strong>Quantitativo</strong>, o escalante distribui os
+              eventuais buracos no expediente até zerar o saldo de cobertura.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>3. Montar a Escala Mensal</span>
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              A grade de montagem libera assim que o quantitativo do rascunho
+              estiver fechado (saldo <strong>0</strong>). O editor verifica
+              automaticamente folga mínima entre turnos (inclusive na virada do
+              mês anterior), conflitos com indisponibilidades, vésperas e
+              equilíbrio de finais de semana.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <Share2 className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>4. Publicar (CRTEC e Google Agenda)</span>
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Na aba <strong>Publicar</strong>, o escalante gera a tabela
+              convertida para o <strong>CRTEC</strong>, envia os turnos para as
+              agendas do Google Calendar (<strong>Convite</strong> e{' '}
+              <strong>Escala</strong>) e marca a competência como{' '}
+              <strong>Publicada</strong>. Meses já encerrados são arquivados
+              automaticamente na virada do mês.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Regras de Cálculo e Bloqueios */}
+      <section
+        id="sobre-regras"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <CalendarOff className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Regras de cálculo, indisponibilidades e bloqueios
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Critérios aplicados automaticamente no Quantitativo, na Prévia e na
+              validação de conflitos.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-6 space-y-4 text-xs text-slate-600">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+              <div className="font-semibold text-slate-900">
+                Cálculo das cotas dos Fixos
+              </div>
+              <ul className="space-y-1.5 list-disc list-inside leading-relaxed">
+                <li>
+                  Cada supervisor <strong>Fixo</strong> parte da quantidade base
+                  configurada (atualmente{' '}
+                  <strong className="font-mono text-slate-900">{maxSvc}</strong>{' '}
+                  serviços/mês).
+                </li>
+                <li>
+                  Desconta <strong>1 serviço a cada 4 dias</strong> de
+                  afastamento no mês (opção de alternar para 5 dias no
+                  Quantitativo/Prévia).
+                </li>
+                <li>
+                  Respeita o máximo físico de turnos possíveis no calendário com
+                  folga mínima de{' '}
+                  <strong className="font-mono text-slate-900">
+                    {minRest} {minRest === 1 ? 'turno' : 'turnos'}
+                  </strong>{' '}
+                  ({minRest * 24}h).
+                </li>
+                <li>
+                  O pessoal de <strong>Expediente</strong> inicia sempre com{' '}
+                  <strong className="font-mono text-slate-900">0</strong> para
+                  alocação manual de buracos.
+                </li>
+              </ul>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+              <div className="font-semibold text-slate-900">
+                Motivos de indisponibilidade
+              </div>
+              <div className="space-y-2 leading-relaxed">
+                <div>
+                  <span className="font-semibold text-emerald-800">
+                    Contam como afastamento (geram desconto):
+                  </span>{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    C
+                  </span>{' '}
+                  (Curso),{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    F
+                  </span>{' '}
+                  (Férias),{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    M
+                  </span>{' '}
+                  (Missão) e{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    A
+                  </span>{' '}
+                  (Atestado).
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-800">
+                    Apenas bloqueiam a data (sem desconto na meta):
+                  </span>{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    T
+                  </span>{' '}
+                  (TACF),{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    I
+                  </span>{' '}
+                  (Insp Sau),{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    P
+                  </span>{' '}
+                  (Pessoal) e{' '}
+                  <span className="font-mono font-semibold text-slate-900">
+                    O
+                  </span>{' '}
+                  (Outro).
+                </div>
+                <div>
+                  <span className="font-semibold text-amber-800">
+                    Bloqueio de véspera (V):
+                  </span>{' '}
+                  <strong>Férias</strong>, <strong>Curso</strong> e{' '}
+                  <strong>Missão</strong> bloqueiam também o dia imediatamente
+                  anterior ao início do período.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5 leading-relaxed">
+            <div className="font-semibold text-slate-900">
+              Situação dos lançamentos e exclusão de competência
+            </div>
+            <p>
+              <strong>Previsto vs. Confirmado:</strong> lançamentos marcados como{' '}
+              <em>Previsto</em> podem ser editados ou promovidos a{' '}
+              <em>Confirmado</em> posteriormente; uma vez confirmados, não podem
+              voltar para previsto.
+            </p>
+            <p>
+              <strong>Exclusão de mês:</strong> na aba{' '}
+              <strong>Escala Mensal</strong>, apenas a{' '}
+              <strong>última competência criada</strong> pode ser excluída (para
+              evitar quebrar a continuidade de virada entre meses). Se a escala
+              já estiver publicada, exige confirmação digitando{' '}
+              <span className="font-mono font-semibold text-slate-900">
+                EXCLUIR
+              </span>{' '}
+              e oferece remoção automática dos eventos nas agendas do Google
+              Calendar.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Permutas */}
+      <section
+        id="sobre-permutas"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <ArrowLeftRight className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Permutas (Simples e Casada)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Trocas de serviço com atualização automática da tabela e da agenda.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-600 leading-relaxed">
+          <div className="space-y-1.5">
+            <div className="font-semibold text-slate-900">
+              Modalidades aceitas
+            </div>
+            <p>
+              <strong>Simples:</strong> o militar escalado transfere um serviço
+              para outro supervisor disponível naquela data.
+            </p>
+            <p>
+              <strong>Casada:</strong> troca mútua de dois serviços entre dois
+              supervisores dentro do <strong>mesmo mês</strong>.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="font-semibold text-slate-900">
+              Aceite, ciência e Google Agenda
+            </div>
+            <p>
+              Quando solicitada por um Supervisor, a permuta aparece para aceite
+              do substituto na <strong>Home</strong> e na aba{' '}
+              <strong>Permutas</strong>. Quando executada diretamente pelo
+              Escalante, aplica na hora e gera alerta de{' '}
+              <strong>ciência</strong> aos envolvidos. Em escalas já publicadas,
+              os dias alterados são sincronizados no Google Calendar.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Efetivo, Movimentações e Histórico */}
+      <section
+        id="sobre-efetivo"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <Users className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Efetivo por mês, movimentações programadas e exclusão lógica
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Integridade histórica mesmo com mudanças de legenda, graduação ou
+              saída de militares.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-600 leading-relaxed">
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <Lock className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span>Foto congelada do mês</span>
+            </div>
+            <p>
+              Cada escala mensal guarda a foto exata do efetivo daquela
+              competência (legenda, graduação, nome e se era Fixo ou
+              Expediente). Alterações futuras não distorcem escalas anteriores.
+              Em rascunhos, é possível atualizar a foto se houver mudança antes
+              da publicação.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <CalendarClock className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span>Movimentações Programadas</span>
+            </div>
+            <p>
+              Permite agendar saídas, entrada/saída de Fixo, mudança de legenda
+              ou promoção para qualquer mês futuro. A <strong>Prévia</strong> e
+              a criação de novos meses já consideram essas movimentações; quando
+              o mês chegar, o sistema avisa para efetivar no efetivo atual.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <Users className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span>Exclusão lógica (Excluso)</span>
+            </div>
+            <p>
+              Excluir um usuário marca o registro como <em>Excluso</em>,
+              revogando imediatamente o acesso ao sistema e ocultando-o da lista
+              ativa, sem apagar o histórico de escalas, indisponibilidades ou
+              permutas. Se necessário, pode ser reativado em{' '}
+              <strong>Configurações</strong>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 6. App, Notificações e Backup */}
+      <section
+        id="sobre-dicas"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <Smartphone className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Aplicativo instalável, notificações e backup
+            </h3>
+          </div>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-600 leading-relaxed">
+          <div className="flex items-start gap-3">
+            <Smartphone className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-slate-900">
+                Instalação e alertas no dispositivo
+              </div>
+              <p className="mt-1">
+                Você pode instalar o <strong>Escala TIOP BSB</strong> na tela
+                inicial do celular ou computador pelo botão na barra superior e
+                ativar as notificações para receber avisos de solicitações de
+                permuta e movimentações relevantes.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-3">
+            <DatabaseBackup className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold text-slate-900">
+                Backup de segurança e auditoria
+              </div>
+              <p className="mt-1">
+                Todas as alterações relevantes ficam registradas na aba{' '}
+                <strong>Logs</strong>. Administradores também dispõem da
+                ferramenta de <strong>Backup da Base de Dados</strong> (em{' '}
+                <strong>Configurações</strong>) para exportar e restaurar um
+                arquivo JSON completo da base.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+};

@@ -17,6 +17,7 @@ import type {
 import { UNAVAILABILITY_REASONS } from '../../types/escala';
 import {
   areRostersStructurallyEqual,
+  countsForShiftDiscount,
   formatIsoDate,
   getWeekdayNumber,
   isBlockedForDutyOnDate,
@@ -232,6 +233,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
       const hasActive = unavailabilities.some(
         (u) =>
           isUnavailabilityActive(u) &&
+          countsForShiftDiscount(u.reason) &&
           matchesUnavailabilityMember(u, upperLeg, memberId) &&
           u.startDate <= iso &&
           iso <= u.endDate
@@ -894,6 +896,9 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
               <span>{reason}</span>
             </span>
           ))}
+          <span className="text-slate-400">
+            (T, I, P e O não descontam da meta de serviços)
+          </span>
         </div>
       </div>
     </div>

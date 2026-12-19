@@ -20,6 +20,7 @@ import {
   Eye,
   CalendarRange,
   CalendarClock,
+  Info,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
@@ -113,6 +114,7 @@ import { LogsView } from './escala/LogsView';
 import { SupervisorHomeView } from './escala/SupervisorHomeView';
 import { AdminHomeView } from './escala/AdminHomeView';
 import { PreviewProjectionView } from './escala/PreviewProjectionView';
+import { AboutView } from './escala/AboutView';
 
 type SectionTab =
   | 'inicio'
@@ -124,6 +126,7 @@ type SectionTab =
   | 'crtec_agenda'
   | 'imprimir'
   | 'dados'
+  | 'sobre'
   | 'logs';
 
 type WorkspaceOverlay = 'menu' | 'newMonth' | null;
@@ -502,6 +505,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           'crtec_agenda',
           ...(isMasterBoot ? (['imprimir'] as SectionTab[]) : []),
           'dados',
+          'sobre',
         ];
         if (
           requestedTab &&
@@ -878,6 +882,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           ? (['imprimir'] as SectionTab[])
           : []),
         'dados',
+        'sobre',
       ];
       if (!validTabs.includes(tab as SectionTab)) return;
       if (tab === 'inicio' && rootTabRef.current !== 'inicio') {
@@ -2304,6 +2309,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       icon: <Settings className="w-4 h-4 shrink-0" />,
     },
     {
+      id: 'sobre',
+      label: 'Sobre',
+      icon: <Info className="w-4 h-4 shrink-0" />,
+    },
+    {
       id: 'logs',
       label: 'Logs',
       icon: <ScrollText className="w-4 h-4 shrink-0" />,
@@ -2540,7 +2550,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onNavigateTab={handleNotificationNavigateTab}
             />
             <PWAInstallButton variant="toolbar" />
-            {months.length > 0 && activeTab !== 'previa' && (
+            {months.length > 0 &&
+              activeTab !== 'previa' &&
+              activeTab !== 'sobre' && (
               <select
                 value={selectedMonthKey}
                 onChange={(e) => selectMonthKey(e.target.value)}
@@ -2964,6 +2976,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                     .join(' > ')}).`
                 );
               }}
+            />
+          ) : activeTab === 'sobre' ? (
+            <AboutView
+              service24hConfig={service24hConfig}
+              isAdmin={viewIsAdmin}
+              isSuperAdmin={viewIsSuperAdmin}
             />
           ) : activeTab === 'logs' && viewIsSuperAdmin ? (
             <LogsView
