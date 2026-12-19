@@ -18,6 +18,7 @@ import {
   DatabaseZap,
   ScrollText,
   Eye,
+  CalendarRange,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
@@ -94,11 +95,13 @@ import { SettingsAndRosterView } from './escala/SettingsAndRosterView';
 import { LogsView } from './escala/LogsView';
 import { SupervisorHomeView } from './escala/SupervisorHomeView';
 import { AdminHomeView } from './escala/AdminHomeView';
+import { PreviewProjectionView } from './escala/PreviewProjectionView';
 
 type SectionTab =
   | 'inicio'
   | 'escala'
   | 'quantitativo'
+  | 'previa'
   | 'indisponibilidades'
   | 'permutas'
   | 'crtec_agenda'
@@ -2078,6 +2081,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       masterOnly: true,
     },
     {
+      id: 'previa',
+      label: 'Prévia',
+      icon: <CalendarRange className="w-4 h-4 shrink-0" />,
+      adminOnly: true,
+    },
+    {
       id: 'dados',
       label: 'Configurações',
       icon: <Settings className="w-4 h-4 shrink-0" />,
@@ -2278,6 +2287,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                       if (
                         !targetIsAdmin &&
                         (activeTab === 'quantitativo' ||
+                          activeTab === 'previa' ||
                           activeTab === 'logs' ||
                           activeTab === 'imprimir')
                       ) {
@@ -2318,7 +2328,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onNavigateTab={handleNotificationNavigateTab}
             />
             <PWAInstallButton variant="toolbar" />
-            {months.length > 0 && (
+            {months.length > 0 && activeTab !== 'previa' && (
               <select
                 value={selectedMonthKey}
                 onChange={(e) => selectMonthKey(e.target.value)}
@@ -2455,7 +2465,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 setService24hConfig(updated);
                 await logChange(
                   'servico24h',
-                  `Atualizou parâmetros do Serviço de 24h (Seg-Qui: ${updated.chSegQui}h, Sex: ${updated.chSex}h, Máx. serviços: ${updated.maxSvc}).`
+                  `Atualizou parâmetros do Serviço de 24h (Seg-Qui: ${updated.chSegQui}h, Sex: ${updated.chSex}h, Máx. serviços: ${updated.maxSvc}, Folga mínima: ${updated.minRestShifts} turno(s)).`
                 );
               }}
               onSaveSettings={async (updated) => {
@@ -2605,6 +2615,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               prunedCount={prunedLogsCount}
               onRefresh={loadAuditLogs}
             />
+          ) : activeTab === 'previa' && viewIsAdmin ? (
+            <PreviewProjectionView
+              months={months}
+              roster={rosterPublic}
+              unavailabilities={unavailabilities}
+              maxSvc={service24hConfig.maxSvc}
+              minRestShifts={service24hConfig.minRestShifts}
+            />
           ) : activeTab === 'indisponibilidades' ? (
             <UnavailabilitiesView
               schedule={currentSchedule}
@@ -2644,6 +2662,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   roster={rosterPublic}
                   settings={settings}
                   unavailabilities={unavailabilities}
+                  minRestShifts={service24hConfig.minRestShifts}
                   isAdmin={viewIsAdmin}
                   userLegenda={effectiveUserLegenda}
                   onSaveSchedule={handleSaveSchedule}
@@ -2657,6 +2676,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   roster={rosterPublic}
                   unavailabilities={unavailabilities}
                   maxSvc={service24hConfig.maxSvc}
+                  minRestShifts={service24hConfig.minRestShifts}
                   isAdmin={viewIsAdmin}
                   onSaveSchedule={handleSaveSchedule}
                 />

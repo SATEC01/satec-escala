@@ -22,6 +22,7 @@ interface QuantitativeViewProps {
   roster: RosterMember[];
   unavailabilities: UnavailabilityRecord[];
   maxSvc: number;
+  minRestShifts: number;
   isAdmin: boolean;
   onSaveSchedule: (
     updated: MonthlySchedule,
@@ -34,10 +35,12 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
   roster,
   unavailabilities,
   maxSvc,
+  minRestShifts,
   isAdmin,
   onSaveSchedule,
 }) => {
   const effectiveMaxSvc = Math.max(1, Math.round(maxSvc || 7));
+  const effectiveMinRest = Math.max(1, Math.round(minRestShifts || 2));
 
   const activeRoster = useMemo(
     () =>
@@ -104,10 +107,11 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
     return count;
   };
 
-  // Máximo de serviços possíveis respeitando dias livres (incluindo véspera de férias) e folga mínima de 2 dias entre serviços
+  // Máximo de serviços possíveis respeitando dias livres (incluindo véspera de férias) e folga mínima configurada
   const getMaxPossibleShifts = (legenda: string): number => {
     let maxPossible = 0;
-    let lastDutyDay = -10;
+    const minDayStep = effectiveMinRest + 1;
+    let lastDutyDay = -minDayStep;
     for (let d = 1; d <= schedule.daysInMonth; d++) {
       const iso = formatIsoDate(schedule.year, schedule.month, d);
       const { blocked } = isBlockedForDutyOnDate(
@@ -115,7 +119,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
         legenda,
         unavailabilities
       );
-      if (!blocked && d - lastDutyDay >= 3) {
+      if (!blocked && d - lastDutyDay >= minDayStep) {
         maxPossible++;
         lastDutyDay = d;
       }

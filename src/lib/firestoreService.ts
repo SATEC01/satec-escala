@@ -849,6 +849,7 @@ export const DEFAULT_SERVICE_24H: Service24hConfig = {
   chSegQui: 6.5,
   chSex: 4,
   maxSvc: 7,
+  minRestShifts: 2,
 };
 
 export async function fetchService24hConfig(): Promise<Service24hConfig> {
@@ -861,6 +862,10 @@ export async function fetchService24hConfig(): Promise<Service24hConfig> {
       chSegQui: Number(d.chSegQui ?? 6.5),
       chSex: Number(d.chSex ?? 4),
       maxSvc: Number(d.maxSvc ?? 7),
+      minRestShifts: Math.min(
+        30,
+        Math.max(1, Math.round(Number(d.minRestShifts ?? 2) || 2))
+      ),
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
@@ -876,6 +881,10 @@ export async function saveService24hConfig(
       chSegQui: Math.min(24, Math.max(0, Number(cfg.chSegQui) || 0)),
       chSex: Math.min(24, Math.max(0, Number(cfg.chSex) || 0)),
       maxSvc: Math.min(31, Math.max(1, Math.round(Number(cfg.maxSvc) || 7))),
+      minRestShifts: Math.min(
+        30,
+        Math.max(1, Math.round(Number(cfg.minRestShifts) || 2))
+      ),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

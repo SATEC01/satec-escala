@@ -52,6 +52,24 @@ function formatDateBr(iso: string): string {
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
+function formatPeriodBr(startIso: string, endIso: string): string {
+  if (startIso === endIso) return formatDateBr(startIso);
+  const s = startIso.split('-');
+  const e = endIso.split('-');
+  if (s.length !== 3 || e.length !== 3) {
+    return `${formatDateBr(startIso)} → ${formatDateBr(endIso)}`;
+  }
+  const [sy, sm, sd] = s;
+  const [ey, em, ed] = e;
+  if (sy === ey && sm === em) {
+    return `${sd} - ${ed}/${em}/${ey}`;
+  }
+  if (sy === ey) {
+    return `${sd}/${sm} - ${ed}/${em}/${ey}`;
+  }
+  return `${sd}/${sm}/${sy} → ${ed}/${em}/${ey}`;
+}
+
 function countDaysInclusive(startIso: string, endIso: string): number {
   const [sy, sm, sd] = startIso.split('-').map(Number);
   const [ey, em, ed] = endIso.split('-').map(Number);
@@ -599,21 +617,12 @@ export const UnavailabilitiesView: React.FC<UnavailabilitiesViewProps> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-medium text-slate-900 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="font-mono font-bold text-teal-800">
-                        {item.legenda}
+                      <span className="font-semibold text-slate-900">
+                        {memberName || item.legenda}
                       </span>
-                      {memberName && (
-                        <span className="font-semibold text-slate-800">
-                          {memberName}
-                        </span>
-                      )}
                       <span className="text-slate-400">·</span>
                       <span className="font-mono text-slate-700 tabular-nums">
-                        {item.startDate === item.endDate
-                          ? formatDateBr(item.startDate)
-                          : `${formatDateBr(item.startDate)} → ${formatDateBr(
-                              item.endDate
-                            )}`}
+                        {formatPeriodBr(item.startDate, item.endDate)}
                       </span>
                       <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums">
                         {daysCount}d

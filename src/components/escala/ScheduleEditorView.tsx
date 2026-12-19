@@ -32,6 +32,7 @@ interface ScheduleEditorViewProps {
   roster: RosterMember[];
   settings: GlobalSettings;
   unavailabilities: UnavailabilityRecord[];
+  minRestShifts: number;
   isAdmin: boolean;
   userLegenda: string;
   onSaveSchedule: (
@@ -46,6 +47,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   roster,
   settings,
   unavailabilities,
+  minRestShifts,
   isAdmin,
   userLegenda,
   onSaveSchedule,
@@ -109,7 +111,8 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
         prevMonthDays,
         unavailabilities,
         schedule.year,
-        schedule.month
+        schedule.month,
+        minRestShifts
       ).length;
     });
     return count;
@@ -119,6 +122,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     unavailabilities,
     schedule.year,
     schedule.month,
+    minRestShifts,
   ]);
 
   const updateDayField = (
@@ -383,7 +387,8 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                     prevMonthDays,
                     unavailabilities,
                     schedule.year,
-                    schedule.month
+                    schedule.month,
+                    minRestShifts
                   );
                   const dayInd = getDayUnavailabilities(
                     schedule.year,

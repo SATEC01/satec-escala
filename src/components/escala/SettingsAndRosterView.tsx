@@ -98,6 +98,18 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     return map;
   }, [orderedRoster]);
 
+  const fixedSupervisorsCount = useMemo(
+    () =>
+      orderedRoster.filter(
+        (m) =>
+          m.active &&
+          m.sup !== false &&
+          m.fixo !== false &&
+          m.legenda.trim() !== ''
+      ).length,
+    [orderedRoster]
+  );
+
   const handleSaveSettingsSection = async (
     section: 'unidade' | 'agenda' | 'crtec',
     e: React.FormEvent
@@ -994,6 +1006,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
           <Service24hView
             embedded
             config={service24hConfig}
+            fixedSupervisorsCount={fixedSupervisorsCount}
             isAdmin={isAdmin}
             onSave={onSaveService24h}
           />

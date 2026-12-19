@@ -254,10 +254,11 @@ service cloud.firestore {
 
     function isValidService24h(data) {
       return data.keys().hasAll(['chSegQui', 'chSex', 'updatedAt'])
-        && data.keys().hasOnly(['chSegQui', 'chSex', 'maxSvc', 'updatedAt'])
+        && data.keys().hasOnly(['chSegQui', 'chSex', 'maxSvc', 'minRestShifts', 'updatedAt'])
         && data.chSegQui is number && data.chSegQui >= 0 && data.chSegQui <= 24
         && data.chSex is number && data.chSex >= 0 && data.chSex <= 24
         && (!('maxSvc' in data) || (data.maxSvc is number && data.maxSvc >= 1 && data.maxSvc <= 31))
+        && (!('minRestShifts' in data) || (data.minRestShifts is number && data.minRestShifts >= 1 && data.minRestShifts <= 30))
         && data.updatedAt is timestamp;
     }
 

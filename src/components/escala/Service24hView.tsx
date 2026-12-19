@@ -4,6 +4,7 @@ import type { Service24hConfig } from '../../types/escala';
 
 interface Service24hViewProps {
   config: Service24hConfig;
+  fixedSupervisorsCount: number;
   isAdmin: boolean;
   embedded?: boolean;
   onSave: (updated: Service24hConfig) => Promise<void>;
@@ -25,13 +26,21 @@ function formatHoursPt(val: number): string {
 
 export const Service24hView: React.FC<Service24hViewProps> = ({
   config,
+  fixedSupervisorsCount,
   isAdmin,
   embedded = false,
   onSave,
 }) => {
+  const maxAllowedMinRest = Math.max(1, fixedSupervisorsCount - 1);
+  const clampMinRest = (val: number) =>
+    Math.min(maxAllowedMinRest, Math.max(1, Math.round(val || 1)));
+
   const [chSegQui, setChSegQui] = useState<number>(config.chSegQui);
   const [chSex, setChSex] = useState<number>(config.chSex);
   const [maxSvc, setMaxSvc] = useState<number>(config.maxSvc ?? 7);
+  const [minRestShifts, setMinRestShifts] = useState<number>(() =>
+    clampMinRest(config.minRestShifts ?? 2)
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -39,7 +48,19 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
     setChSegQui(config.chSegQui);
     setChSex(config.chSex);
     setMaxSvc(config.maxSvc ?? 7);
-  }, [config.chSegQui, config.chSex, config.maxSvc]);
+    setMinRestShifts(
+      Math.min(
+        maxAllowedMinRest,
+        Math.max(1, Math.round(config.minRestShifts ?? 2))
+      )
+    );
+  }, [
+    config.chSegQui,
+    config.chSex,
+    config.maxSvc,
+    config.minRestShifts,
+    maxAllowedMinRest,
+  ]);
 
   const totalSegQui = chSegQui * DIAS_SEG_QUI;
   const totalSex = chSex * DIAS_SEX;
@@ -48,14 +69,24 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
   const isDirty =
     chSegQui !== config.chSegQui ||
     chSex !== config.chSex ||
-    maxSvc !== (config.maxSvc ?? 7);
+    maxSvc !== (config.maxSvc ?? 7) ||
+    minRestShifts !== (config.minRestShifts ?? 2);
 
   const handleSave = async () => {
     if (!isAdmin || !isDirty) return;
+    const clampedMinRest = clampMinRest(minRestShifts);
+    if (clampedMinRest !== minRestShifts) {
+      setMinRestShifts(clampedMinRest);
+    }
     setIsSaving(true);
     setSavedNotice(false);
     try {
-      await onSave({ chSegQui, chSex, maxSvc });
+      await onSave({
+        chSegQui,
+        chSex,
+        maxSvc,
+        minRestShifts: clampedMinRest,
+      });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2500);
     } finally {
@@ -271,11 +302,47 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
                 }}
                 onBlur={handleSave}
                 aria-label="Quantidade máxima de serviço"
-                className="w-20 px-2 py-1.5 text-center font-mono font-bold tabular-nums text-sm rounded border border-teal-500 bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                className="w-20 px-2 py-1.5 text-center font-mono font-bold tabular-nums text-sm rounded border border-teal-500 bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 shrink-0"
               />
             ) : (
-              <span className="font-mono font-bold tabular-nums text-slate-900 px-3 py-1 bg-slate-100 rounded">
+              <span className="font-mono font-bold tabular-nums text-slate-900 px-3 py-1 bg-slate-100 rounded shrink-0">
                 {maxSvc}
+              </span>
+            )}
+          </div>
+
+          {/* Folga mínima */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3.5 flex items-center justify-between gap-4 text-sm">
+            <div>
+              <span className="font-semibold text-slate-900 block">
+                Folga mínima
+              </span>
+              <span className="text-xs text-slate-500 tabular-nums">
+                Em quantidade de turnos ({minRestShifts * 24}h · aceito: 1 a{' '}
+                {maxAllowedMinRest}).
+              </span>
+            </div>
+            {isAdmin ? (
+              <input
+                type="number"
+                min={1}
+                max={maxAllowedMinRest}
+                step={1}
+                value={minRestShifts}
+                onChange={(e) => {
+                  const v = Math.round(Number(e.target.value));
+                  setMinRestShifts(
+                    Number.isFinite(v) ? clampMinRest(v) : 1
+                  );
+                  setSavedNotice(false);
+                }}
+                onBlur={handleSave}
+                aria-label="Folga mínima em turnos"
+                className="w-20 px-2 py-1.5 text-center font-mono font-bold tabular-nums text-sm rounded border border-teal-500 bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 shrink-0"
+              />
+            ) : (
+              <span className="font-mono font-bold tabular-nums text-slate-900 px-3 py-1 bg-slate-100 rounded shrink-0">
+                {minRestShifts}
               </span>
             )}
           </div>

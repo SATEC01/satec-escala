@@ -221,17 +221,20 @@ export function isUnavailabilityActive(u: UnavailabilityRecord): boolean {
   return u.status !== 'rejected' && u.status !== 'cancelled';
 }
 
+const EVE_BLOCKING_REASONS = new Set(['Férias', 'Curso', 'Missão']);
+
 export function isBlockedForDutyOnDate(
   iso: string,
   legenda: string,
   unavailabilities: UnavailabilityRecord[] = []
 ): {
   blocked: boolean;
+  isEveBlock: boolean;
   isVacationEve: boolean;
   record?: UnavailabilityRecord;
 } {
   const leg = legenda.trim().toUpperCase();
-  if (!leg) return { blocked: false, isVacationEve: false };
+  if (!leg) return { blocked: false, isEveBlock: false, isVacationEve: false };
 
   const direct = unavailabilities.find(
     (u) =>
@@ -241,22 +244,32 @@ export function isBlockedForDutyOnDate(
       iso <= u.endDate
   );
   if (direct) {
-    return { blocked: true, isVacationEve: false, record: direct };
+    return {
+      blocked: true,
+      isEveBlock: false,
+      isVacationEve: false,
+      record: direct,
+    };
   }
 
   const nextIso = addDaysIso(iso, 1);
-  const vacationNextDay = unavailabilities.find(
+  const eveNextDay = unavailabilities.find(
     (u) =>
       isUnavailabilityActive(u) &&
-      u.reason === 'Férias' &&
+      EVE_BLOCKING_REASONS.has(u.reason) &&
       u.legenda.trim().toUpperCase() === leg &&
       u.startDate === nextIso
   );
-  if (vacationNextDay) {
-    return { blocked: true, isVacationEve: true, record: vacationNextDay };
+  if (eveNextDay) {
+    return {
+      blocked: true,
+      isEveBlock: true,
+      isVacationEve: eveNextDay.reason === 'Férias',
+      record: eveNextDay,
+    };
   }
 
-  return { blocked: false, isVacationEve: false };
+  return { blocked: false, isEveBlock: false, isVacationEve: false };
 }
 
 export function getDayUnavailabilities(
@@ -298,7 +311,8 @@ export function getSlotConflicts(
   prevMonthDays: DayScheduleRow[] = [],
   unavailabilities: UnavailabilityRecord[] = [],
   year?: number,
-  month?: number
+  month?: number,
+  minRestShifts: number = 2
 ): CellConflict[] {
   const currentDay = days[dayIndex];
   if (!currentDay) return [];
@@ -307,7 +321,8 @@ export function getSlotConflicts(
 
   const conflicts: CellConflict[] = [];
 
-  // Consecutive / 48h window check (d-2, d-1, d+1, d+2 including previous month)
+  // Consecutive / minimum rest shifts window check (including previous month)
+  const restWindow = Math.max(1, Math.round(minRestShifts || 2));
   const prevLen = prevMonthDays.length;
   const checkNeighbor = (offset: number) => {
     const idx = dayIndex + offset;
@@ -331,22 +346,25 @@ export function getSlotConflicts(
     }
   };
 
-  checkNeighbor(-2);
-  checkNeighbor(-1);
-  checkNeighbor(1);
-  checkNeighbor(2);
+  for (let offset = restWindow; offset >= 1; offset--) {
+    checkNeighbor(-offset);
+  }
+  for (let offset = 1; offset <= restWindow; offset++) {
+    checkNeighbor(offset);
+  }
 
-  // Indisponibilidade (somente lançamentos ativos em Indisponibilidades + véspera de Férias)
+  // Indisponibilidade (lançamentos ativos + véspera de Férias, Curso ou Missão)
   if (year && month) {
     const iso = formatIsoDate(year, month, currentDay.day);
     const dutyCheck = isBlockedForDutyOnDate(iso, legenda, unavailabilities);
     if (dutyCheck.blocked && dutyCheck.record) {
-      if (dutyCheck.isVacationEve) {
+      if (dutyCheck.isEveBlock) {
         const [, mm, dd] = dutyCheck.record.startDate.split('-');
+        const reason = dutyCheck.record.reason;
         conflicts.push({
           severity: 'ind',
-          label: 'Véspera de Férias',
-          detail: `${legenda} inicia férias no dia seguinte (${dd}/${mm}) e não pode tirar serviço no dia ${currentDay.day}.`,
+          label: `Véspera de ${reason}`,
+          detail: `${legenda} inicia ${reason.toLowerCase()} no dia seguinte (${dd}/${mm}) e não pode tirar serviço no dia ${currentDay.day}.`,
         });
       } else {
         const reasonText = ` (${dutyCheck.record.reason}${

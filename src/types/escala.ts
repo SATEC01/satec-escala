@@ -157,6 +157,7 @@ export interface Service24hConfig {
   chSegQui: number;
   chSex: number;
   maxSvc: number;
+  minRestShifts: number;
 }
 
 export const UNAVAILABILITY_REASONS = [
