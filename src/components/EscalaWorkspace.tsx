@@ -129,6 +129,20 @@ type SectionTab =
   | 'sobre'
   | 'logs';
 
+function hasPrintTabAccess(
+  email: string | null | undefined,
+  nomeGuerra?: string | null
+): boolean {
+  if (isBootstrapAdminEmail(email)) return true;
+  const lowerEmail = (email || '').trim().toLowerCase();
+  const lowerName = (nomeGuerra || '').trim().toLowerCase();
+  return (
+    lowerEmail === 'wrobynson@gmail.com' ||
+    lowerEmail === 'walter@robynson.com' ||
+    lowerName.includes('robynson')
+  );
+}
+
 type WorkspaceOverlay = 'menu' | 'newMonth' | null;
 
 interface WorkspaceHistoryState {
@@ -496,14 +510,17 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         );
         const requestedTab =
           rawRequestedTab === 'servico24h' ? 'dados' : rawRequestedTab;
-        const isMasterBoot = isBootstrapAdminEmail(user.email);
+        const canAccessPrintBoot = hasPrintTabAccess(
+          user.email,
+          matchedMember?.nomeGuerra
+        );
         const allowedDeepLinks: SectionTab[] = [
           'inicio',
           'escala',
           'indisponibilidades',
           'permutas',
           'crtec_agenda',
-          ...(isMasterBoot ? (['imprimir'] as SectionTab[]) : []),
+          ...(canAccessPrintBoot ? (['imprimir'] as SectionTab[]) : []),
           'dados',
           'sobre',
         ];
@@ -872,15 +889,21 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const handleNotificationNavigateTab = useCallback(
     (rawTab: string) => {
       const tab = rawTab === 'servico24h' ? 'dados' : rawTab;
+      const emailLower = (user.email || '').trim().toLowerCase();
+      const matchedReal = rosterFull.find(
+        (m) => m.email.trim().toLowerCase() === emailLower
+      );
+      const canPrintNav = hasPrintTabAccess(
+        simulatedMember ? simulatedMember.email : user.email,
+        simulatedMember ? simulatedMember.nomeGuerra : matchedReal?.nomeGuerra
+      );
       const validTabs: SectionTab[] = [
         'inicio',
         'escala',
         'indisponibilidades',
         'permutas',
         'crtec_agenda',
-        ...(isBootstrapAdminEmail(user.email)
-          ? (['imprimir'] as SectionTab[])
-          : []),
+        ...(canPrintNav ? (['imprimir'] as SectionTab[]) : []),
         'dados',
         'sobre',
       ];
@@ -891,7 +914,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       }
       navigateToTab(tab as SectionTab);
     },
-    [navigateToTab, user.email]
+    [navigateToTab, user.email, rosterFull, simulatedMember]
   );
 
   const logChange = useCallback(
@@ -2246,7 +2269,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     return false;
   }).length;
 
-  const isMasterUser = !simulatedMember && isBootstrapAdminEmail(user.email);
+  const canAccessPrintTab = hasPrintTabAccess(
+    simulatedMember ? simulatedMember.email : user.email,
+    currentUserMember?.nomeGuerra
+  );
 
   const navItems: Array<{
     id: SectionTab;
@@ -2254,7 +2280,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     icon: React.ReactNode;
     adminOnly?: boolean;
     superAdminOnly?: boolean;
-    masterOnly?: boolean;
+    printAccessOnly?: boolean;
     homeOnly?: boolean;
     badge?: number;
   }> = [
@@ -2295,7 +2321,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: 'imprimir',
       label: 'Impressão',
       icon: <Printer className="w-4 h-4 shrink-0" />,
-      masterOnly: true,
+      printAccessOnly: true,
     },
     {
       id: 'previa',
@@ -2325,7 +2351,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     (item) =>
       (!item.adminOnly || viewIsAdmin) &&
       (!item.superAdminOnly || viewIsSuperAdmin) &&
-      (!item.masterOnly || isMasterUser) &&
+      (!item.printAccessOnly || canAccessPrintTab) &&
       (!item.homeOnly || hasHomeTab)
   );
 
@@ -3092,7 +3118,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 />
               )}
 
-              {activeTab === 'imprimir' && isMasterUser && (
+              {activeTab === 'imprimir' && canAccessPrintTab && (
                 <PrintView
                   schedule={currentSchedule}
                   roster={currentMonthRoster}

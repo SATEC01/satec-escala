@@ -7,14 +7,17 @@ import {
   CalendarRange,
   CheckCircle2,
   DatabaseBackup,
+  ExternalLink,
   Info,
   Lock,
+  Server,
   Share2,
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
   Users,
 } from 'lucide-react';
+import firebaseConfig from '../../../firebase-applet-config.json';
 import type { Service24hConfig } from '../../types/escala';
 
 interface AboutViewProps {
@@ -36,6 +39,13 @@ export const AboutView: React.FC<AboutViewProps> = ({
     ? 'Escalante'
     : 'Supervisor';
 
+  const projectId = firebaseConfig.projectId;
+  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const hostingUrl = `https://${projectId}.web.app`;
+  const firestoreBaseUrl = `https://console.firebase.google.com/project/${projectId}/firestore/databases/${encodeURIComponent(
+    databaseId
+  )}`;
+
   const sections = [
     { id: 'perfis', label: 'Perfis de acesso' },
     { id: 'fluxo', label: 'Fluxo mensal' },
@@ -43,6 +53,9 @@ export const AboutView: React.FC<AboutViewProps> = ({
     { id: 'permutas', label: 'Permutas' },
     { id: 'efetivo', label: 'Efetivo e histórico' },
     { id: 'dicas', label: 'App e segurança' },
+    ...(isSuperAdmin
+      ? [{ id: 'tecnica', label: 'Informações técnicas' }]
+      : []),
   ];
 
   return (
@@ -233,10 +246,12 @@ export const AboutView: React.FC<AboutViewProps> = ({
             </div>
             <p className="text-slate-600 leading-relaxed">
               A grade de montagem libera assim que o quantitativo do rascunho
-              estiver fechado (saldo <strong>0</strong>). O editor verifica
-              automaticamente folga mínima entre turnos (inclusive na virada do
-              mês anterior), conflitos com indisponibilidades, vésperas e
-              equilíbrio de finais de semana.
+              estiver fechado (saldo <strong>0</strong>). O botão{' '}
+              <strong>Distribuir</strong> preenche automaticamente os dias em
+              aberto preservando o que já foi escolhido, respeitando
+              indisponibilidades, vésperas, folga mínima (inclusive nos
+              primeiros dias após a virada do mês) e equilíbrio de fins de
+              semana (sábados e domingos).
             </p>
           </div>
 
@@ -550,6 +565,256 @@ export const AboutView: React.FC<AboutViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 7. Informações Técnicas (somente Administrador) */}
+      {isSuperAdmin && (
+        <section
+          id="sobre-tecnica"
+          className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+        >
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Server className="w-4 h-4 text-teal-700 shrink-0" />
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Informações técnicas
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Hospedagem, banco de dados, cotas gratuitas, estimativa de
+                  custo e atalhos de monitoramento.
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-md">
+              Visível apenas para Administrador
+            </span>
+          </div>
+
+          <div className="p-6 space-y-5 text-xs text-slate-600">
+            {/* Identificação do ambiente */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Publicação (Firebase Hosting)
+                </span>
+                <a
+                  href={hostingUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-xs font-semibold text-teal-800 hover:underline inline-flex items-center gap-1 break-all"
+                >
+                  <span>{hostingUrl}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+                <p className="text-[11px] text-slate-500">
+                  Deploy automático via GitHub Actions ao enviar alterações para
+                  a branch <span className="font-mono">main</span>.
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Projeto Firebase / Google Cloud
+                </span>
+                <div className="font-mono text-xs font-semibold text-slate-900 break-all">
+                  {projectId}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Hospeda o frontend, autenticação Google, Firestore e
+                  notificações push (FCM).
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Banco de Dados (Cloud Firestore — ID)
+                </span>
+                <div className="font-mono text-[11px] font-semibold text-slate-900 break-all">
+                  {databaseId}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Coleções: <span className="font-mono">settings</span>,{' '}
+                  <span className="font-mono">roster</span>,{' '}
+                  <span className="font-mono">roster_private</span>,{' '}
+                  <span className="font-mono">roster_changes</span>,{' '}
+                  <span className="font-mono">schedules</span>,{' '}
+                  <span className="font-mono">unavailabilities</span>,{' '}
+                  <span className="font-mono">swaps</span>,{' '}
+                  <span className="font-mono">audit_logs</span> e{' '}
+                  <span className="font-mono">notification_tokens</span>.
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-1">
+                <span className="text-[11px] font-medium text-slate-500 block">
+                  Automações (GitHub Actions)
+                </span>
+                <div className="text-xs font-semibold text-slate-900">
+                  3 workflows configurados
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Deploy do Hosting, lembretes diários às 12h (Brasília) e
+                  verificação de permutas a cada 30 min entre 07h e 23h
+                  (Brasília).
+                </p>
+              </div>
+            </div>
+
+            {/* Tabela de cotas e valores */}
+            <div className="rounded-lg border border-slate-200 overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 font-semibold text-slate-800">
+                Cotas gratuitas e estimativa de custo
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-white">
+                      <th className="py-2 px-4">Serviço</th>
+                      <th className="py-2 px-4">Franquia gratuita</th>
+                      <th className="py-2 px-4">Custo esperado / excedente</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    <tr>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                        Firebase Hosting
+                      </td>
+                      <td className="py-2.5 px-4">
+                        10 GB armazenamento · 360 MB/dia (~10 GB/mês) de
+                        transferência
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <strong className="text-emerald-700">R$ 0,00</strong>{' '}
+                        (PWA em cache consome poucos MB/mês)
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                        Cloud Firestore
+                      </td>
+                      <td className="py-2.5 px-4">
+                        50.000 leituras/dia · 20.000 gravações/dia · 20.000
+                        exclusões/dia · 1 GiB armazenamento · 10 GiB/mês saída
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <strong className="text-emerald-700">R$ 0,00</strong>{' '}
+                        (uso típico &lt; 5% da cota; excedente no Blaze: US$
+                        0,06 / 100k leituras e US$ 0,18 / 100k gravações)
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                        Firebase Auth e FCM
+                      </td>
+                      <td className="py-2.5 px-4">
+                        Até 50.000 usuários ativos/mês (Auth) · notificações
+                        push ilimitadas (FCM)
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <strong className="text-emerald-700">R$ 0,00</strong>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                        Google Calendar API
+                      </td>
+                      <td className="py-2.5 px-4">
+                        1.000.000 requisições/dia
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <strong className="text-emerald-700">R$ 0,00</strong>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                        GitHub Actions
+                      </td>
+                      <td className="py-2.5 px-4">
+                        Ilimitado (repo público) · 2.000 min/mês grátis em
+                        repositório privado (Linux)
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <strong className="text-emerald-700">R$ 0,00</strong>{' '}
+                        (os crons atuais consomem ~1.050–1.150 min/mês;
+                        acompanhar em <em>Settings → Billing</em> no GitHub se o
+                        repositório for privado)
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Observação sobre plano Blaze e segurança */}
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-amber-950 leading-relaxed space-y-1.5">
+              <div className="font-semibold">
+                Boas práticas de controle de custos e publicação de regras
+              </div>
+              <p>
+                Mesmo no plano <strong>Blaze (pré-pago por uso)</strong>, toda a
+                franquia gratuita diária do Firestore e do Hosting continua
+                ativa — só há cobrança se o consumo ultrapassar esses limites.
+                Recomenda-se manter um{' '}
+                <strong>alerta de orçamento (Budget Alert)</strong> de US$ 1 a
+                US$ 5/mês no Google Cloud Billing para aviso imediato por
+                e-mail.
+              </p>
+              <p>
+                Alterações no arquivo{' '}
+                <span className="font-mono font-semibold">firestore.rules</span>{' '}
+                devem ser publicadas manualmente na aba <em>Regras</em> do
+                Console Firebase.
+              </p>
+            </div>
+
+            {/* Onde acompanhar */}
+            <div className="space-y-2">
+              <div className="font-semibold text-slate-900">
+                Onde acompanhar consumo, banco e faturamento
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {[
+                  {
+                    label: 'Uso e faturamento (Firebase)',
+                    href: `https://console.firebase.google.com/project/${projectId}/usage`,
+                  },
+                  {
+                    label: 'Dados do Firestore',
+                    href: `${firestoreBaseUrl}/data`,
+                  },
+                  {
+                    label: 'Consumo do Firestore (Usage)',
+                    href: `${firestoreBaseUrl}/usage`,
+                  },
+                  {
+                    label: 'Regras de segurança (Rules)',
+                    href: `${firestoreBaseUrl}/rules`,
+                  },
+                  {
+                    label: 'Firebase Hosting (Releases)',
+                    href: `https://console.firebase.google.com/project/${projectId}/hosting/sites`,
+                  },
+                  {
+                    label: 'Alertas de orçamento (GCP Billing)',
+                    href: `https://console.cloud.google.com/billing?project=${projectId}`,
+                  },
+                ].map((link) => (
+                  <a
+                    key={link.label}
+                    href={link.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 hover:border-teal-200 text-slate-700 hover:text-teal-900 font-medium transition-colors"
+                  >
+                    <span className="truncate">{link.label}</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </a>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 };

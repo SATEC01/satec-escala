@@ -966,3 +966,629 @@ export function computeFixedDistributionQuotas(params: {
   }));
 }
 
+export interface AutoDistributeScheduleResult {
+  days: DayScheduleRow[];
+  filledCount: number;
+  unavailabilityConflicts: number;
+  restConflicts: number;
+  totalConflictAlerts: number;
+}
+
+/**
+ * Distribui automaticamente os supervisores nos dias em aberto da escala mensal:
+ * 1. Mantém intactos os dias já preenchidos manualmente e respeita as cotas (Meta) do mês.
+ * 2. Evita indisponibilidades (e vésperas de Férias, Curso e Missão).
+ * 3. Respeita a folga mínima entre turnos (inclusive nos primeiros dias considerando o fim do mês anterior).
+ * 4. Equilibra a quantidade de fins de semana (sábados e domingos apenas, ignorando feriados).
+ * Quando alguma restrição não puder ser satisfeita integralmente, minimiza os conflitos e
+ * preenche os dias em aberto para ajuste manual posterior do escalante.
+ */
+export function autoDistributeOpenDays(params: {
+  days: DayScheduleRow[];
+  quotas: MemberMonthQuota[];
+  roster: RosterMember[];
+  prevMonthDays: DayScheduleRow[];
+  unavailabilities: UnavailabilityRecord[];
+  year: number;
+  month: number;
+  minRestShifts: number;
+}): AutoDistributeScheduleResult {
+  const {
+    days,
+    quotas,
+    roster,
+    prevMonthDays,
+    unavailabilities,
+    year,
+    month,
+    minRestShifts,
+  } = params;
+
+  const N = days.length;
+  const resultDays: DayScheduleRow[] = days.map((d) => ({ ...d }));
+
+  const openIndices: number[] = [];
+  for (let i = 0; i < N; i++) {
+    if (!(days[i].turno1 || '').trim()) {
+      openIndices.push(i);
+    }
+  }
+
+  const K = openIndices.length;
+  if (K === 0) {
+    return {
+      days: resultDays,
+      filledCount: 0,
+      unavailabilityConflicts: 0,
+      restConflicts: 0,
+      totalConflictAlerts: 0,
+    };
+  }
+
+  const activeMembers = roster
+    .filter(
+      (m) =>
+        isRosterMemberActive(m) && m.sup !== false && m.legenda.trim() !== ''
+    )
+    .sort((a, b) => a.ant - b.ant);
+
+  const M = activeMembers.length;
+  if (M === 0) {
+    return {
+      days: resultDays,
+      filledCount: 0,
+      unavailabilityConflicts: 0,
+      restConflicts: 0,
+      totalConflictAlerts: 0,
+    };
+  }
+
+  const memberIndexByLeg = new Map<string, number>();
+  activeMembers.forEach((m, idx) => {
+    memberIndexByLeg.set(m.legenda.trim().toUpperCase(), idx);
+  });
+
+  const restWindow = Math.max(1, Math.round(minRestShifts || 2));
+
+  // Previous month tail: prevTail[offset - 1] is the supervisor at virtual index -offset
+  const prevTail = new Int32Array(restWindow).fill(-1);
+  for (let offset = 1; offset <= restWindow; offset++) {
+    const prevIdx = prevMonthDays.length - offset;
+    if (prevIdx >= 0) {
+      const leg = (prevMonthDays[prevIdx]?.turno1 || '').trim().toUpperCase();
+      const mIdx = memberIndexByLeg.get(leg);
+      if (mIdx !== undefined) {
+        prevTail[offset - 1] = mIdx;
+      }
+    }
+  }
+
+  // Locked (already filled) assignments
+  const lockedAssign = new Int32Array(N).fill(-1);
+  const lockedCount = new Int32Array(M);
+  for (let i = 0; i < N; i++) {
+    const leg = (days[i].turno1 || '').trim().toUpperCase();
+    if (!leg) continue;
+    const mIdx = memberIndexByLeg.get(leg);
+    if (mIdx !== undefined) {
+      lockedAssign[i] = mIdx;
+      lockedCount[mIdx] += 1;
+    } else {
+      lockedAssign[i] = -2;
+    }
+  }
+
+  // Build exact remaining-quota pool of size K
+  const quotaByLeg = new Map<string, number>();
+  for (const q of quotas) {
+    quotaByLeg.set(
+      q.legenda.trim().toUpperCase(),
+      Math.max(0, Math.round(Number(q.targetShifts) || 0))
+    );
+  }
+
+  const rem = new Int32Array(M);
+  let remSum = 0;
+  for (let m = 0; m < M; m++) {
+    const leg = activeMembers[m].legenda.trim().toUpperCase();
+    const target = quotaByLeg.get(leg) ?? 0;
+    const need = Math.max(0, target - lockedCount[m]);
+    rem[m] = need;
+    remSum += need;
+  }
+
+  // Adjust pool if manual pre-fills or unclosed quotas differ from K
+  while (remSum > K) {
+    let bestM = -1;
+    let maxRem = 0;
+    for (let m = M - 1; m >= 0; m--) {
+      if (rem[m] > maxRem) {
+        maxRem = rem[m];
+        bestM = m;
+      }
+    }
+    if (bestM < 0) break;
+    rem[bestM] -= 1;
+    remSum -= 1;
+  }
+
+  while (remSum < K) {
+    let bestM = -1;
+    let bestScore = Infinity;
+    for (let m = 0; m < M; m++) {
+      const totalM = lockedCount[m] + rem[m];
+      // Prefer Fixos first, then fewest total shifts
+      const score = (activeMembers[m].fixo === false ? 100 : 0) + totalM;
+      if (score < bestScore) {
+        bestScore = score;
+        bestM = m;
+      }
+    }
+    if (bestM < 0) break;
+    rem[bestM] += 1;
+    remSum += 1;
+  }
+
+  const finalCount = new Int32Array(M);
+  for (let m = 0; m < M; m++) {
+    finalCount[m] = lockedCount[m] + rem[m];
+  }
+
+  // Precompute day properties (weekends only — holidays intentionally ignored)
+  const isSat = new Uint8Array(N);
+  const isSun = new Uint8Array(N);
+  const isWkd = new Uint8Array(N);
+  let totalSats = 0;
+  let totalSuns = 0;
+  for (let i = 0; i < N; i++) {
+    const wd = getWeekdayNumber(year, month, days[i].day);
+    if (wd === 7) {
+      isSat[i] = 1;
+      isWkd[i] = 1;
+      totalSats += 1;
+    } else if (wd === 1) {
+      isSun[i] = 1;
+      isWkd[i] = 1;
+      totalSuns += 1;
+    }
+  }
+  const totalWkds = totalSats + totalSuns;
+
+  // Precompute unavailability penalty matrix [dayIdx * M + memberIdx]
+  const unavailPen = new Float64Array(N * M);
+  for (let i = 0; i < N; i++) {
+    const iso = formatIsoDate(year, month, days[i].day);
+    for (let m = 0; m < M; m++) {
+      const check = isBlockedForDutyOnDate(
+        iso,
+        activeMembers[m].legenda,
+        unavailabilities,
+        activeMembers[m].id
+      );
+      if (check.blocked) {
+        unavailPen[i * M + m] = check.isEveBlock ? 1_000_000 : 1_200_000;
+      }
+    }
+  }
+
+  // Ideal proportional weekend & spacing targets per supervisor
+  const idealWkd = new Float64Array(M);
+  const idealSat = new Float64Array(M);
+  const idealSun = new Float64Array(M);
+  const idealGap = new Float64Array(M);
+  for (let m = 0; m < M; m++) {
+    const share = N > 0 ? finalCount[m] / N : 0;
+    idealWkd[m] = totalWkds * share;
+    idealSat[m] = totalSats * share;
+    idealSun[m] = totalSuns * share;
+    idealGap[m] = finalCount[m] > 1 ? N / finalCount[m] : N;
+  }
+
+  // Reusable scratch buffers for fast evaluation
+  const wkdCount = new Int32Array(M);
+  const satCount = new Int32Array(M);
+  const sunCount = new Int32Array(M);
+  const lastDay = new Int32Array(M);
+
+  const evaluate = (assign: Int32Array): number => {
+    wkdCount.fill(0);
+    satCount.fill(0);
+    sunCount.fill(0);
+    lastDay.fill(-999);
+
+    for (let offset = restWindow; offset >= 1; offset--) {
+      const pm = prevTail[offset - 1];
+      if (pm >= 0) {
+        lastDay[pm] = -offset;
+      }
+    }
+
+    let cost = 0;
+
+    for (let i = 0; i < N; i++) {
+      const m = assign[i];
+      if (m < 0) continue;
+
+      const uPen = unavailPen[i * M + m];
+      if (uPen > 0) {
+        cost += uPen;
+      }
+
+      // Check every shift within the minimum rest window (including previous month)
+      for (let dist = 1; dist <= restWindow; dist++) {
+        const prevIdx = i - dist;
+        const other =
+          prevIdx >= 0 ? assign[prevIdx] : prevTail[-prevIdx - 1];
+        if (other === m) {
+          if (dist === 1) {
+            cost += 50_000;
+          } else {
+            cost += 20_000 + (restWindow - dist) * 2_000;
+          }
+        }
+      }
+
+      const prevWorked = lastDay[m];
+      if (prevWorked >= 0) {
+        const gap = i - prevWorked;
+        const gDiff = gap - idealGap[m];
+        cost += 0.35 * gDiff * gDiff;
+        if (isWkd[i] && isWkd[prevWorked] && gap <= 8) {
+          cost += 8;
+        }
+      }
+      lastDay[m] = i;
+
+      if (isWkd[i]) {
+        wkdCount[m] += 1;
+        if (isSat[i]) {
+          satCount[m] += 1;
+        } else {
+          sunCount[m] += 1;
+        }
+      }
+    }
+
+    // Proportional weekend balance (ignoring holidays)
+    for (let m = 0; m < M; m++) {
+      if (finalCount[m] <= 0) continue;
+      const diff = wkdCount[m] - idealWkd[m];
+      cost += 400 * diff * diff;
+      const absDiff = Math.abs(diff);
+      if (absDiff > 1.001) {
+        const excess = absDiff - 1;
+        cost += 1_800 * excess * excess;
+      }
+      const satDiff = satCount[m] - idealSat[m];
+      const sunDiff = sunCount[m] - idealSun[m];
+      cost += 35 * (satDiff * satDiff + sunDiff * sunDiff);
+    }
+
+    return cost;
+  };
+
+  // Constructive MRV initializer for each restart
+  const buildConstructive = (randomize: boolean): Int32Array => {
+    const assign = new Int32Array(lockedAssign);
+    const remCopy = new Int32Array(rem);
+    const curWkd = new Int32Array(M);
+    for (let i = 0; i < N; i++) {
+      const m = assign[i];
+      if (m >= 0 && isWkd[i]) curWkd[m] += 1;
+    }
+
+    // Order open days by scarcity (fewest unblocked eligible supervisors first)
+    const orderedOpen = [...openIndices].map((dayIdx) => {
+      let availCount = 0;
+      for (let m = 0; m < M; m++) {
+        if (remCopy[m] > 0 && unavailPen[dayIdx * M + m] === 0) {
+          availCount += 1;
+        }
+      }
+      const jitter = randomize ? Math.random() * 2.5 : 0;
+      return { dayIdx, score: availCount + jitter };
+    });
+    orderedOpen.sort((a, b) => a.score - b.score || a.dayIdx - b.dayIdx);
+
+    for (const { dayIdx } of orderedOpen) {
+      let bestM = -1;
+      let bestLocal = Infinity;
+
+      for (let m = 0; m < M; m++) {
+        if (remCopy[m] <= 0) continue;
+        let local = unavailPen[dayIdx * M + m];
+
+        // Check rest window in both directions (including prev month)
+        for (let dist = 1; dist <= restWindow; dist++) {
+          const prevIdx = dayIdx - dist;
+          const prevM =
+            prevIdx >= 0 ? assign[prevIdx] : prevTail[-prevIdx - 1];
+          if (prevM === m) {
+            local += dist === 1 ? 50_000 : 20_000;
+          }
+          const nextIdx = dayIdx + dist;
+          if (nextIdx < N && assign[nextIdx] === m) {
+            local += dist === 1 ? 50_000 : 20_000;
+          }
+        }
+
+        if (isWkd[dayIdx]) {
+          const nextWkdDiff = curWkd[m] + 1 - idealWkd[m];
+          local += 400 * nextWkdDiff * nextWkdDiff;
+        }
+
+        // Prefer supervisors with more remaining shifts left to place
+        local -= remCopy[m] * 3;
+        if (randomize) {
+          local += Math.random() * 25;
+        }
+
+        if (local < bestLocal) {
+          bestLocal = local;
+          bestM = m;
+        }
+      }
+
+      if (bestM >= 0) {
+        assign[dayIdx] = bestM;
+        remCopy[bestM] -= 1;
+        if (isWkd[dayIdx]) curWkd[bestM] += 1;
+      }
+    }
+
+    return assign;
+  };
+
+  let globalBestAssign = buildConstructive(false);
+  let globalBestCost = evaluate(globalBestAssign);
+
+  if (K >= 2) {
+    const NUM_RESTARTS = 14;
+    const SA_STEPS = 2200;
+
+    for (let restart = 0; restart < NUM_RESTARTS; restart++) {
+      const cur =
+        restart === 0 ? new Int32Array(globalBestAssign) : buildConstructive(true);
+      let curCost = evaluate(cur);
+
+      let restartBest = new Int32Array(cur);
+      let restartBestCost = curCost;
+
+      // Simulated Annealing with 2-swaps and occasional 3-cycles
+      const startTemp = curCost >= 15_000 ? 35_000 : 900;
+      const endTemp = 2;
+      const decay = Math.pow(endTemp / startTemp, 1 / SA_STEPS);
+      let temp = startTemp;
+
+      for (let step = 0; step < SA_STEPS; step++) {
+        const use3Cycle = K >= 3 && Math.random() < 0.15;
+
+        if (use3Cycle) {
+          const pa = Math.floor(Math.random() * K);
+          let pb = Math.floor(Math.random() * (K - 1));
+          if (pb >= pa) pb += 1;
+          let pc = Math.floor(Math.random() * (K - 2));
+          const minAB = pa < pb ? pa : pb;
+          const maxAB = pa < pb ? pb : pa;
+          if (pc >= minAB) pc += 1;
+          if (pc >= maxAB) pc += 1;
+
+          const da = openIndices[pa];
+          const db = openIndices[pb];
+          const dc = openIndices[pc];
+          const va = cur[da];
+          const vb = cur[db];
+          const vc = cur[dc];
+          if (va === vb && vb === vc) {
+            temp *= decay;
+            continue;
+          }
+
+          cur[da] = vb;
+          cur[db] = vc;
+          cur[dc] = va;
+          const nextCost = evaluate(cur);
+          const delta = nextCost - curCost;
+
+          if (delta <= 0 || Math.random() < Math.exp(-delta / temp)) {
+            curCost = nextCost;
+            if (curCost < restartBestCost) {
+              restartBestCost = curCost;
+              restartBest = new Int32Array(cur);
+            }
+          } else {
+            cur[da] = va;
+            cur[db] = vb;
+            cur[dc] = vc;
+          }
+        } else {
+          const pa = Math.floor(Math.random() * K);
+          let pb = Math.floor(Math.random() * (K - 1));
+          if (pb >= pa) pb += 1;
+
+          const da = openIndices[pa];
+          const db = openIndices[pb];
+          const va = cur[da];
+          const vb = cur[db];
+          if (va === vb) {
+            temp *= decay;
+            continue;
+          }
+
+          cur[da] = vb;
+          cur[db] = va;
+          const nextCost = evaluate(cur);
+          const delta = nextCost - curCost;
+
+          if (delta <= 0 || Math.random() < Math.exp(-delta / temp)) {
+            curCost = nextCost;
+            if (curCost < restartBestCost) {
+              restartBestCost = curCost;
+              restartBest = new Int32Array(cur);
+            }
+          } else {
+            cur[da] = va;
+            cur[db] = vb;
+          }
+        }
+
+        temp *= decay;
+      }
+
+      // Exhaustive 2-opt steepest-descent polish on restart best
+      for (let pass = 0; pass < 40; pass++) {
+        let bestSwapA = -1;
+        let bestSwapB = -1;
+        let bestSwapCost = restartBestCost - 1e-6;
+
+        for (let pa = 0; pa < K - 1; pa++) {
+          const da = openIndices[pa];
+          const va = restartBest[da];
+          for (let pb = pa + 1; pb < K; pb++) {
+            const db = openIndices[pb];
+            const vb = restartBest[db];
+            if (va === vb) continue;
+
+            restartBest[da] = vb;
+            restartBest[db] = va;
+            const c = evaluate(restartBest);
+            if (c < bestSwapCost) {
+              bestSwapCost = c;
+              bestSwapA = da;
+              bestSwapB = db;
+            }
+            restartBest[da] = va;
+            restartBest[db] = vb;
+          }
+        }
+
+        if (bestSwapA >= 0) {
+          const tmp = restartBest[bestSwapA];
+          restartBest[bestSwapA] = restartBest[bestSwapB];
+          restartBest[bestSwapB] = tmp;
+          restartBestCost = bestSwapCost;
+        } else {
+          break;
+        }
+      }
+
+      if (restartBestCost < globalBestCost) {
+        globalBestCost = restartBestCost;
+        globalBestAssign = restartBest;
+      }
+    }
+
+    // Final targeted 3-cycle polish if any hard conflict remains
+    if (K >= 3 && globalBestCost >= 15_000) {
+      for (let round = 0; round < 6; round++) {
+        let improved = false;
+        const conflictedPositions: number[] = [];
+
+        for (let p = 0; p < K; p++) {
+          const d = openIndices[p];
+          const m = globalBestAssign[d];
+          let hasHard = unavailPen[d * M + m] > 0;
+          if (!hasHard) {
+            for (let dist = 1; dist <= restWindow; dist++) {
+              const prevIdx = d - dist;
+              const prevM =
+                prevIdx >= 0
+                  ? globalBestAssign[prevIdx]
+                  : prevTail[-prevIdx - 1];
+              if (prevM === m) {
+                hasHard = true;
+                break;
+              }
+              const nextIdx = d + dist;
+              if (nextIdx < N && globalBestAssign[nextIdx] === m) {
+                hasHard = true;
+                break;
+              }
+            }
+          }
+          if (hasHard) conflictedPositions.push(p);
+        }
+
+        for (const pa of conflictedPositions) {
+          const da = openIndices[pa];
+          for (let pb = 0; pb < K; pb++) {
+            if (pb === pa) continue;
+            const db = openIndices[pb];
+            for (let pc = 0; pc < K; pc++) {
+              if (pc === pa || pc === pb) continue;
+              const dc = openIndices[pc];
+              const va = globalBestAssign[da];
+              const vb = globalBestAssign[db];
+              const vc = globalBestAssign[dc];
+              if (va === vb && vb === vc) continue;
+
+              globalBestAssign[da] = vb;
+              globalBestAssign[db] = vc;
+              globalBestAssign[dc] = va;
+              const c = evaluate(globalBestAssign);
+              if (c < globalBestCost - 1e-6) {
+                globalBestCost = c;
+                improved = true;
+              } else {
+                globalBestAssign[da] = va;
+                globalBestAssign[db] = vb;
+                globalBestAssign[dc] = vc;
+              }
+            }
+          }
+        }
+
+        if (!improved) break;
+      }
+    }
+  }
+
+  // Write chosen assignments back into open days
+  for (const dayIdx of openIndices) {
+    const mIdx = globalBestAssign[dayIdx];
+    if (mIdx >= 0 && mIdx < M) {
+      resultDays[dayIdx] = {
+        ...resultDays[dayIdx],
+        turno1: activeMembers[mIdx].legenda.trim().toUpperCase(),
+        turno2: '',
+        exp: '',
+        inst: '',
+        mis: '',
+      };
+    }
+  }
+
+  // Count conflicts using the exact same validator shown in the editor
+  let unavailabilityConflicts = 0;
+  let restConflicts = 0;
+  let totalConflictAlerts = 0;
+  for (let i = 0; i < N; i++) {
+    const conflicts = getSlotConflicts(
+      resultDays,
+      i,
+      'turno1',
+      prevMonthDays,
+      unavailabilities,
+      year,
+      month,
+      minRestShifts
+    );
+    totalConflictAlerts += conflicts.length;
+    if (conflicts.some((c) => c.severity === 'ind')) {
+      unavailabilityConflicts += 1;
+    }
+    if (conflicts.some((c) => c.severity === 'dobra')) {
+      restConflicts += 1;
+    }
+  }
+
+  return {
+    days: resultDays,
+    filledCount: K,
+    unavailabilityConflicts,
+    restConflicts,
+    totalConflictAlerts,
+  };
+}
+
+

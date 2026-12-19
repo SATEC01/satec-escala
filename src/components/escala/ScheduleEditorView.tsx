@@ -8,6 +8,7 @@ import {
   Trash2,
   Loader2,
   SlidersHorizontal,
+  Wand2,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
@@ -18,6 +19,7 @@ import type {
   UnavailabilityRecord,
 } from '../../types/escala';
 import {
+  autoDistributeOpenDays,
   computeMemberStats,
   formatIsoDate,
   getBrazilHolidayName,
@@ -73,7 +75,10 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   );
   const [showAllDistribution, setShowAllDistribution] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [clearCalendarsOnDelete, setClearCalendarsOnDelete] = useState(
@@ -137,11 +142,16 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     );
     return stats.filter((st) => {
       const isFixo = fixoByLeg.get(st.legenda.toUpperCase()) ?? true;
-      return isFixo || st.scheduledShifts > 0;
+      return isFixo || st.scheduledShifts > 0 || st.targetShifts > 0;
     });
   }, [stats, activeRoster, showAllDistribution]);
 
   const prevMonthDays = prevMonthSchedule?.days ?? [];
+
+  const openDaysCount = useMemo(
+    () => draftDays.filter((d) => !(d.turno1 || '').trim()).length,
+    [draftDays]
+  );
 
   const isDirty = useMemo(() => {
     return (
@@ -180,7 +190,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     value: string
   ) => {
     if (!isAdmin) return;
-    setSaveFeedback(null);
+    setFeedbackBanner(null);
     setDraftDays((prev) =>
       prev.map((row, i) =>
         i === idx
@@ -197,9 +207,65 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     );
   };
 
+  const handleAutoDistribute = () => {
+    if (!isAdmin || openDaysCount === 0) return;
+
+    const result = autoDistributeOpenDays({
+      days: draftDays,
+      quotas: schedule.quotas,
+      roster,
+      prevMonthDays,
+      unavailabilities,
+      year: schedule.year,
+      month: schedule.month,
+      minRestShifts,
+    });
+
+    if (result.filledCount === 0) return;
+
+    setDraftDays(result.days);
+
+    if (result.totalConflictAlerts === 0) {
+      setFeedbackBanner({
+        type: 'success',
+        text: `Distribuídos ${result.filledCount} ${
+          result.filledCount === 1 ? 'dia em aberto' : 'dias em aberto'
+        } sem conflitos (folga mínima e equilíbrio de FDS atendidos). Revise e clique em "Salvar alterações".`,
+      });
+    } else {
+      const details: string[] = [];
+      if (result.unavailabilityConflicts > 0) {
+        details.push(
+          `${result.unavailabilityConflicts} ${
+            result.unavailabilityConflicts === 1
+              ? 'dia com indisponibilidade'
+              : 'dias com indisponibilidade'
+          }`
+        );
+      }
+      if (result.restConflicts > 0) {
+        details.push(
+          `${result.restConflicts} ${
+            result.restConflicts === 1
+              ? 'dia com folga curta'
+              : 'dias com folga curta'
+          }`
+        );
+      }
+      setFeedbackBanner({
+        type: 'warning',
+        text: `Distribuídos ${result.filledCount} ${
+          result.filledCount === 1 ? 'dia em aberto' : 'dias em aberto'
+        }, mas não foi possível eliminar todos os conflitos (${details.join(
+          ' e '
+        )}). Faça os ajustes manuais nos dias destacados antes de salvar.`,
+      });
+    }
+  };
+
   const handleSave = async () => {
     setIsSaving(true);
-    setSaveFeedback(null);
+    setFeedbackBanner(null);
     try {
       const changedDays: string[] = [];
       draftDays.forEach((d, idx) => {
@@ -236,8 +302,11 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
         category: 'escala',
         message,
       });
-      setSaveFeedback('Escala salva na nuvem.');
-      setTimeout(() => setSaveFeedback(null), 3000);
+      setFeedbackBanner({
+        type: 'success',
+        text: 'Escala salva na nuvem.',
+      });
+      setTimeout(() => setFeedbackBanner(null), 3000);
     } finally {
       setIsSaving(false);
     }
@@ -247,8 +316,11 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     if (!isAdmin) return;
     setDraftDays(schedule.days.map((d) => ({ ...d })));
     setDraftNotes(schedule.notes);
-    setSaveFeedback('Seleções restauradas para os valores salvos.');
-    setTimeout(() => setSaveFeedback(null), 3000);
+    setFeedbackBanner({
+      type: 'success',
+      text: 'Seleções restauradas para os valores salvos.',
+    });
+    setTimeout(() => setFeedbackBanner(null), 3000);
   };
 
   const openDeleteModal = () => {
@@ -592,6 +664,23 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
 
             <button
               type="button"
+              onClick={handleAutoDistribute}
+              disabled={isSaving || openDaysCount === 0}
+              title={
+                openDaysCount > 0
+                  ? `Distribuir automaticamente os supervisores nos ${openDaysCount} ${
+                      openDaysCount === 1 ? 'dia em aberto' : 'dias em aberto'
+                    } (folga mínima e equilíbrio de FDS)`
+                  : 'Todos os dias já estão preenchidos. Limpe os dias desejados ou clique em Restaurar para redistribuir.'
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-teal-50"
+            >
+              <Wand2 className="w-3.5 h-3.5" />
+              <span>Distribuir</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleRestoreSaved}
               disabled={isSaving || !isDirty}
               title="Restaurar os selecionados para os últimos valores salvos"
@@ -614,9 +703,20 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
         )}
       </div>
 
-      {saveFeedback && (
-        <div className="px-4 py-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-medium">
-          {saveFeedback}
+      {feedbackBanner && (
+        <div
+          className={`px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center gap-2 ${
+            feedbackBanner.type === 'warning'
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          {feedbackBanner.type === 'warning' ? (
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          )}
+          <span>{feedbackBanner.text}</span>
         </div>
       )}
 
@@ -918,7 +1018,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                     <th className="py-2.5 px-2 text-right">Meta</th>
                     <th className="py-2.5 px-2 text-right">Esc</th>
                     <th className="py-2.5 px-2 text-right">Saldo</th>
-                    <th className="py-2.5 px-3 text-right">FDS</th>
+                    <th className="py-2.5 px-3 text-right text-red-700">FDS</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -966,7 +1066,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                           </span>
                         </td>
                         <td
-                          className="py-2 px-3 text-right font-mono tabular-nums text-slate-700"
+                          className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-red-700"
                           title={`Sábados: ${st.saturdays} · Domingos: ${st.sundays}`}
                         >
                           {st.weekends}
