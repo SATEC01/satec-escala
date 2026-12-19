@@ -909,6 +909,10 @@ export async function deleteMonthSchedule(monthKey: string): Promise<void> {
 
 export const DEFAULT_SERVICE_24H: Service24hConfig = {
   chSegQui: 6.5,
+  chSeg: 6.5,
+  chTer: 6.5,
+  chQua: 6.5,
+  chQui: 6.5,
   chSex: 4,
   maxSvc: 7,
   minRestShifts: 2,
@@ -920,8 +924,17 @@ export async function fetchService24hConfig(): Promise<Service24hConfig> {
     const snap = await getDoc(doc(db, 'service_24h', 'global'));
     if (!snap.exists()) return DEFAULT_SERVICE_24H;
     const d = snap.data();
+    const fallbackSegQui = Number(d.chSegQui ?? 6.5);
+    const chSeg = Number(d.chSeg ?? fallbackSegQui);
+    const chTer = Number(d.chTer ?? fallbackSegQui);
+    const chQua = Number(d.chQua ?? fallbackSegQui);
+    const chQui = Number(d.chQui ?? fallbackSegQui);
     return {
-      chSegQui: Number(d.chSegQui ?? 6.5),
+      chSegQui: fallbackSegQui,
+      chSeg,
+      chTer,
+      chQua,
+      chQui,
       chSex: Number(d.chSex ?? 4),
       maxSvc: Number(d.maxSvc ?? 7),
       minRestShifts: Math.min(
@@ -938,10 +951,25 @@ export async function saveService24hConfig(
   cfg: Service24hConfig
 ): Promise<void> {
   const path = 'service_24h/global';
+  const clampH = (v: number | undefined, fallback: number) =>
+    Math.min(24, Math.max(0, Number.isFinite(Number(v)) ? Number(v) : fallback));
+  const baseSegQui = clampH(cfg.chSegQui, 6.5);
+  const chSeg = clampH(cfg.chSeg, baseSegQui);
+  const chTer = clampH(cfg.chTer, baseSegQui);
+  const chQua = clampH(cfg.chQua, baseSegQui);
+  const chQui = clampH(cfg.chQui, baseSegQui);
+  const chSex = clampH(cfg.chSex, 4);
+  const avgSegQui =
+    Math.round(((chSeg + chTer + chQua + chQui) / 4) * 100) / 100;
+
   try {
     await setDoc(doc(db, 'service_24h', 'global'), {
-      chSegQui: Math.min(24, Math.max(0, Number(cfg.chSegQui) || 0)),
-      chSex: Math.min(24, Math.max(0, Number(cfg.chSex) || 0)),
+      chSegQui: avgSegQui,
+      chSeg,
+      chTer,
+      chQua,
+      chQui,
+      chSex,
       maxSvc: Math.min(31, Math.max(1, Math.round(Number(cfg.maxSvc) || 7))),
       minRestShifts: Math.min(
         30,

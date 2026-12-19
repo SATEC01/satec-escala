@@ -179,12 +179,17 @@
     },
     "Service24hConfig": {
       "title": "Service24hConfig",
-      "description": "Editable daily working hours (Mon-Thu and Fri) for the 24h shift reference calculator.",
+      "description": "Editable daily working hours (Mon-Fri) and 24h shift rules.",
       "type": "object",
       "properties": {
         "chSegQui": { "type": "number" },
+        "chSeg": { "type": "number" },
+        "chTer": { "type": "number" },
+        "chQua": { "type": "number" },
+        "chQui": { "type": "number" },
         "chSex": { "type": "number" },
         "maxSvc": { "type": "number" },
+        "minRestShifts": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["chSegQui", "chSex", "updatedAt"]

@@ -2774,9 +2774,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onSaveService24h={async (updated) => {
                 await saveService24hConfig(updated);
                 setService24hConfig(updated);
+                const seg = updated.chSeg ?? updated.chSegQui;
+                const ter = updated.chTer ?? updated.chSegQui;
+                const qua = updated.chQua ?? updated.chSegQui;
+                const qui = updated.chQui ?? updated.chSegQui;
                 await logChange(
                   'servico24h',
-                  `Atualizou parâmetros do Serviço de 24h (Seg-Qui: ${updated.chSegQui}h, Sex: ${updated.chSex}h, Máx. serviços: ${updated.maxSvc}, Folga mínima: ${updated.minRestShifts} turno(s)).`
+                  `Atualizou parâmetros do Serviço 24h / Expediente (Seg: ${seg}h, Ter: ${ter}h, Qua: ${qua}h, Qui: ${qui}h, Sex: ${updated.chSex}h, Máx. serviços: ${updated.maxSvc}, Folga mínima: ${updated.minRestShifts} turno(s)).`
                 );
               }}
               onSaveSettings={async (updated) => {
@@ -3123,6 +3127,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   schedule={currentSchedule}
                   roster={currentMonthRosterFull}
                   settings={settings}
+                  service24hConfig={service24hConfig}
                   unavailabilities={unavailabilities}
                 />
               )}

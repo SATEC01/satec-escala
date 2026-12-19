@@ -184,6 +184,10 @@ export interface MemberMonthStats {
 
 export interface Service24hConfig {
   chSegQui: number;
+  chSeg?: number;
+  chTer?: number;
+  chQua?: number;
+  chQui?: number;
   chSex: number;
   maxSvc: number;
   minRestShifts: number;

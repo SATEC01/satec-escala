@@ -9,6 +9,7 @@ import type {
 } from '../../types/escala';
 import { isBootstrapAdminEmail } from '../../lib/auth';
 import { Service24hView } from './Service24hView';
+import { ExpedienteWorkloadCard } from './ExpedienteWorkloadCard';
 import { DatabaseBackupCard } from './DatabaseBackupCard';
 import { ScheduledRosterChangesCard } from './ScheduledRosterChangesCard';
 import type {
@@ -1119,7 +1120,14 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
         </div>
       </form>
 
-      {/* 5. Serviço 24h */}
+      {/* 5. Carga Horária do Expediente */}
+      <ExpedienteWorkloadCard
+        config={service24hConfig}
+        isAdmin={isAdmin}
+        onSave={onSaveService24h}
+      />
+
+      {/* 6. Serviço 24h */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200">
           <h2 className="text-base font-semibold text-slate-900">

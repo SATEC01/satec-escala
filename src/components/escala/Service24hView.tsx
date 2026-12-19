@@ -81,8 +81,13 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
     setIsSaving(true);
     setSavedNotice(false);
     try {
+      const segQuiChanged = chSegQui !== config.chSegQui;
       await onSave({
         chSegQui,
+        chSeg: segQuiChanged ? chSegQui : (config.chSeg ?? chSegQui),
+        chTer: segQuiChanged ? chSegQui : (config.chTer ?? chSegQui),
+        chQua: segQuiChanged ? chSegQui : (config.chQua ?? chSegQui),
+        chQui: segQuiChanged ? chSegQui : (config.chQui ?? chSegQui),
         chSex,
         maxSvc,
         minRestShifts: clampedMinRest,

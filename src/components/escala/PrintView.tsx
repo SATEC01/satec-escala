@@ -4,6 +4,7 @@ import type {
   GlobalSettings,
   MonthlySchedule,
   RosterFull,
+  Service24hConfig,
   UnavailabilityRecord,
 } from '../../types/escala';
 import {
@@ -11,6 +12,8 @@ import {
   countsForShiftDiscount,
   formatIsoDate,
   getBrazilHolidayName,
+  getExpedienteHoursForWeekday,
+  getWeekdayNumber,
   getWeekdayShortPt,
   isRosterMemberActive,
   isUnavailabilityActive,
@@ -23,7 +26,16 @@ interface PrintViewProps {
   schedule: MonthlySchedule;
   roster: RosterFull[];
   settings: GlobalSettings;
+  service24hConfig: Service24hConfig;
   unavailabilities: UnavailabilityRecord[];
+}
+
+function formatChPt(val: number): string {
+  const rounded = Math.round(val * 10) / 10;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.005) {
+    return String(Math.round(rounded));
+  }
+  return rounded.toFixed(1).replace('.', ',');
 }
 
 function formatTurnoRange(start: string, durationHrs: number): string {
@@ -53,6 +65,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
   schedule,
   roster,
   settings,
+  service24hConfig,
   unavailabilities,
 }) => {
   const [includeAutoObservations, setIncludeAutoObservations] = useState(true);
@@ -71,12 +84,82 @@ export const PrintView: React.FC<PrintViewProps> = ({
       );
   }, [roster]);
 
+  const expedienteSupervisors = useMemo(
+    () => activeSupervisors.filter((m) => m.fixo === false),
+    [activeSupervisors]
+  );
+
+  // Compute daily EXPEDIENTE list (non-Fixo, no direct unavailability, not on 24h duty, weekdays excl. holidays)
+  const dailyExpediente = useMemo(() => {
+    const byDay = new Map<number, string[]>();
+    const expDaysByLeg = new Map<string, number>();
+    const expHoursByLeg = new Map<string, number>();
+
+    for (const d of schedule.days) {
+      const wd = getWeekdayNumber(schedule.year, schedule.month, d.day);
+      const isWknd = wd === 1 || wd === 7;
+      const isHoliday = Boolean(
+        getBrazilHolidayName(schedule.year, schedule.month, d.day)
+      );
+      if (isWknd || isHoliday) {
+        byDay.set(d.day, []);
+        continue;
+      }
+
+      const iso = formatIsoDate(schedule.year, schedule.month, d.day);
+      const turnoLeg = (d.turno1 || '').trim().toUpperCase();
+      const dayHours = getExpedienteHoursForWeekday(wd, service24hConfig);
+      const legs: string[] = [];
+
+      for (const m of expedienteSupervisors) {
+        const leg = m.legenda.trim().toUpperCase();
+        if (!leg || leg === turnoLeg) continue;
+
+        const isDirectUnavail = unavailabilities.some(
+          (u) =>
+            isUnavailabilityActive(u) &&
+            matchesUnavailabilityMember(u, leg, m.id) &&
+            u.startDate <= iso &&
+            iso <= u.endDate
+        );
+        if (isDirectUnavail) continue;
+
+        legs.push(leg);
+        expDaysByLeg.set(leg, (expDaysByLeg.get(leg) || 0) + 1);
+        expHoursByLeg.set(leg, (expHoursByLeg.get(leg) || 0) + dayHours);
+      }
+
+      byDay.set(d.day, legs);
+    }
+
+    return { byDay, expDaysByLeg, expHoursByLeg };
+  }, [
+    schedule.days,
+    schedule.year,
+    schedule.month,
+    expedienteSupervisors,
+    unavailabilities,
+    service24hConfig,
+  ]);
+
   const sortedStats = useMemo(() => {
     const raw = computeMemberStats(schedule, roster, settings);
-    return [...raw].sort((a, b) =>
-      a.legenda.trim().toUpperCase().localeCompare(b.legenda.trim().toUpperCase())
-    );
-  }, [schedule, roster, settings]);
+    return [...raw]
+      .map((st) => {
+        const leg = st.legenda.trim().toUpperCase();
+        const expDays = dailyExpediente.expDaysByLeg.get(leg) || 0;
+        const expHours = dailyExpediente.expHoursByLeg.get(leg) || 0;
+        const totalHours = st.scheduledShifts * settings.chTurno + expHours;
+        return {
+          ...st,
+          expDays,
+          totalHours,
+        };
+      })
+      .sort((a, b) =>
+        a.legenda.trim().toUpperCase().localeCompare(b.legenda.trim().toUpperCase())
+      );
+  }, [schedule, roster, settings, dailyExpediente]);
 
   const efetivoEscala = useMemo(
     () => sortedStats.filter((st) => st.scheduledShifts > 0).length,
@@ -414,9 +497,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
                 rowSpan={2}
                 className="border border-black px-1 py-[2px] text-center font-bold uppercase align-middle leading-tight"
               >
-                EXP/
-                <br />
-                INST
+                EXPEDIENTE
               </td>
             </tr>
 
@@ -451,9 +532,9 @@ export const PrintView: React.FC<PrintViewProps> = ({
                 highlightWeekends && (wknd || Boolean(holidayName))
                   ? 'bg-slate-100'
                   : '';
-              const expInstText =
-                [d.exp.trim(), d.inst.trim()].filter(Boolean).join(' / ') ||
-                '-';
+              const expLegendas = dailyExpediente.byDay.get(d.day) || [];
+              const expedienteText =
+                expLegendas.length > 0 ? expLegendas.join(' ') : '-';
               const statRow = idx < sortedStats.length ? sortedStats[idx] : null;
 
               return (
@@ -474,9 +555,9 @@ export const PrintView: React.FC<PrintViewProps> = ({
                     {(d.turno1 || '').trim().toUpperCase()}
                   </td>
                   <td
-                    className={`border border-black py-[1.5px] px-1 text-center ${dayBg}`}
+                    className={`border border-black py-[1.5px] px-1 text-center font-semibold tracking-wide ${dayBg}`}
                   >
-                    {expInstText}
+                    {expedienteText}
                   </td>
 
                   {/* Right Side Columns 5..8 */}
@@ -492,7 +573,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
                         {statRow ? statRow.expDays : ''}
                       </td>
                       <td className="border border-black py-[1.5px] px-1 text-center tabular-nums">
-                        {statRow ? statRow.totalHours : ''}
+                        {statRow ? formatChPt(statRow.totalHours) : ''}
                       </td>
                     </>
                   )}

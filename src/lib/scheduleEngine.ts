@@ -10,9 +10,42 @@ import type {
   RosterChangeRecord,
   RosterFull,
   RosterMember,
+  Service24hConfig,
   UnavailabilityReason,
   UnavailabilityRecord,
 } from '../types/escala';
+
+/**
+ * Retorna a carga horária diária do expediente conforme o dia da semana
+ * (1=Dom, 2=Seg, 3=Ter, 4=Qua, 5=Qui, 6=Sex, 7=Sáb).
+ * Finais de semana retornam 0. Se o dia específico não estiver preenchido,
+ * usa o valor de seg-qui (ou 6,5h por padrão).
+ */
+export function getExpedienteHoursForWeekday(
+  weekdayNumber: number,
+  cfg?: Partial<Service24hConfig> | null
+): number {
+  const fallback = Number.isFinite(Number(cfg?.chSegQui))
+    ? Number(cfg?.chSegQui)
+    : 6.5;
+  const pick = (v: number | undefined, fb: number) =>
+    v !== undefined && Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : fb;
+
+  switch (weekdayNumber) {
+    case 2:
+      return pick(cfg?.chSeg, fallback);
+    case 3:
+      return pick(cfg?.chTer, fallback);
+    case 4:
+      return pick(cfg?.chQua, fallback);
+    case 5:
+      return pick(cfg?.chQui, fallback);
+    case 6:
+      return pick(cfg?.chSex, 6.5);
+    default:
+      return 0;
+  }
+}
 
 export const MONTH_NAMES_PT = [
   'Janeiro',
