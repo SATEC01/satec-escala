@@ -12,6 +12,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const BRAZIL_TZ = 'America/Sao_Paulo';
 const DRY_RUN = String(process.env.DRY_RUN || '').toLowerCase() === 'true';
 const TARGET_DATE_ENV = (process.env.TARGET_DATE || '').trim();
+const TEST_LEGENDA = (process.env.TEST_LEGENDA || '').trim().toUpperCase();
 const MODE = (process.env.NOTIFY_MODE || 'all').trim().toLowerCase(); // 'all' | 'permutas'
 
 const STALE_TOKEN_ERROR_CODES = new Set([
@@ -266,6 +267,38 @@ async function main() {
     `Dispositivos ativos: ${totalTokens} (${tokensByLegenda.size} supervisor(es) com legenda).`
   );
 
+  // Modo de teste direto para uma legenda específica (disparado manualmente no Actions)
+  if (TEST_LEGENDA) {
+    const targets = tokensByLegenda.get(TEST_LEGENDA) || [];
+    if (targets.length === 0) {
+      console.log(
+        `[TESTE] Nenhum dispositivo ativo encontrado para a legenda "${TEST_LEGENDA}". Legendas com token ativo: [${Array.from(
+          tokensByLegenda.keys()
+        ).join(', ')}].`
+      );
+      return;
+    }
+
+    const testRes = await sendToTokens({
+      db,
+      messaging,
+      tokens: targets,
+      title: 'Teste de notificação — Escala TIOP',
+      body: `Notificação de teste enviada para a legenda ${TEST_LEGENDA}. Seu aparelho está pronto para receber avisos da Escala TIOP.`,
+      url: '/?tab=inicio',
+      tab: 'inicio',
+      tag: `test-${Date.now()}`,
+      dedupKey: `test_${TEST_LEGENDA}_${Date.now()}`,
+      meta: { type: 'manual_test', legenda: TEST_LEGENDA },
+      skipDedupWrite: true,
+    });
+
+    console.log(
+      `[TESTE] Concluído para ${TEST_LEGENDA}! Enviados: ${testRes.sent} | Falhas: ${testRes.failed}.`
+    );
+    return;
+  }
+
   let dutySentTotal = 0;
   let unavailSentTotal = 0;
   let permutaSentTotal = 0;
@@ -286,7 +319,11 @@ async function main() {
       '06:30';
 
     // REGRA 1: Lembrete de serviço amanhã na SUP
-    if (monthSnap.exists) {
+    if (!monthSnap.exists) {
+      console.log(
+        `Escala ${tomorrowMonthKey} não encontrada para verificar serviço de amanhã (${tomorrowIso}).`
+      );
+    } else {
       const monthData = monthSnap.data();
       if (monthData.status !== 'archived' && Array.isArray(monthData.days)) {
         const tomorrowRow = monthData.days.find(
@@ -302,6 +339,10 @@ async function main() {
             )
           );
 
+          console.log(
+            `Serviço de amanhã (${tomorrowIso}): escalado(s) [${scheduledLegendas.join(', ') || 'nenhum'}].`
+          );
+
           for (const leg of scheduledLegendas) {
             const dedupKey = `duty_${tomorrowIso}_${leg}`;
             const alreadyLogged = await db
@@ -309,10 +350,18 @@ async function main() {
               .doc(dedupKey)
               .get();
 
-            if (alreadyLogged.exists && !DRY_RUN) continue;
+            if (alreadyLogged.exists && !DRY_RUN) {
+              console.log(`Aviso ${dedupKey} já enviado anteriormente (ignorado).`);
+              continue;
+            }
 
             const targets = tokensByLegenda.get(leg) || [];
-            if (targets.length === 0) continue;
+            if (targets.length === 0) {
+              console.log(
+                `Supervisor ${leg} escalado em ${tomorrowIso}, mas sem dispositivo ativo.`
+              );
+              continue;
+            }
 
             const result = await sendToTokens({
               db,

@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ''
+      test_legenda:
+        description: 'Enviar notificação de teste imediata para esta legenda (ex: R)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -41,4 +46,5 @@ jobs:
           NOTIFY_MODE: all
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           TARGET_DATE: ${{ inputs.target_date || '' }}
+          TEST_LEGENDA: ${{ inputs.test_legenda || '' }}
         run: node scripts/send-notifications.mjs
