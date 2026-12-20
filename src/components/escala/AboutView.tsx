@@ -640,8 +640,9 @@ export const AboutView: React.FC<AboutViewProps> = ({
                   <span className="font-mono">schedules</span>,{' '}
                   <span className="font-mono">unavailabilities</span>,{' '}
                   <span className="font-mono">swaps</span>,{' '}
-                  <span className="font-mono">audit_logs</span> e{' '}
-                  <span className="font-mono">notification_tokens</span>.
+                  <span className="font-mono">audit_logs</span>,{' '}
+                  <span className="font-mono">push_tokens</span> e{' '}
+                  <span className="font-mono">notifications_queue</span>.
                 </p>
               </div>
 
@@ -650,12 +651,12 @@ export const AboutView: React.FC<AboutViewProps> = ({
                   Automações (GitHub Actions)
                 </span>
                 <div className="text-xs font-semibold text-slate-900">
-                  3 workflows configurados
+                  2 workflows configurados
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Deploy do Hosting, lembretes diários às 12h (Brasília) e
-                  verificação de permutas a cada 30 min entre 07h e 23h
-                  (Brasília).
+                  Deploy do Hosting e central única de notificações a cada 30
+                  min entre 07h e 23h (Brasília), processando a fila pendente e
+                  os lembretes do dia.
                 </p>
               </div>
             </div>

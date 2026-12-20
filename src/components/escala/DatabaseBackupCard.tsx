@@ -75,6 +75,7 @@ const COLLECTION_LABELS: Record<string, string> = {
   audit_logs: 'Logs',
   push_tokens: 'Notificações',
   notification_log: 'Histórico notif.',
+  notifications_queue: 'Fila de notificações',
 };
 
 function formatBackupFilename(date: Date): string {

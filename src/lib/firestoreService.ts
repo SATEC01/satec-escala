@@ -1312,6 +1312,55 @@ export async function deletePushToken(tokenId: string): Promise<void> {
   }
 }
 
+export async function enqueueNotification(payload: {
+  id?: string;
+  type: string;
+  targetLegendas: string[];
+  title: string;
+  body: string;
+  url?: string;
+  tab?: string;
+  tag?: string;
+  createdByUid: string;
+}): Promise<void> {
+  const cleanTargets = Array.from(
+    new Set(
+      payload.targetLegendas
+        .map((l) => l.trim().toUpperCase())
+        .filter((l) => l.length > 0 && l.length <= 8)
+    )
+  ).slice(0, 30);
+
+  if (cleanTargets.length === 0) return;
+
+  const rawId =
+    payload.id ||
+    `notif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const cleanId = rawId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!cleanId) return;
+
+  try {
+    await setDoc(doc(db, 'notifications_queue', cleanId), {
+      type: payload.type.trim().slice(0, 60) || 'custom',
+      targetLegendas: cleanTargets,
+      title: payload.title.trim().slice(0, 120) || 'Escala TIOP',
+      body: payload.body.trim().slice(0, 500),
+      url: (payload.url || '/?tab=inicio').trim().slice(0, 200),
+      tab: (payload.tab || 'inicio').trim().slice(0, 40),
+      tag: (payload.tag || cleanId).trim().slice(0, 120),
+      status: 'pending',
+      createdByUid: payload.createdByUid.trim().slice(0, 128),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    // Non-blocking: never prevent the primary user action if queue write fails
+    console.warn(
+      `Falha ao enfileirar notificação (${cleanId}):`,
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
 function mapPermutaDoc(
   id: string,
   data: Record<string, unknown>
@@ -1570,6 +1619,7 @@ export const ALL_BACKUP_COLLECTIONS = [
   'audit_logs',
   'push_tokens',
   'notification_log',
+  'notifications_queue',
 ] as const;
 
 export type BackupCollectionName = (typeof ALL_BACKUP_COLLECTIONS)[number];

@@ -388,6 +388,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidNotificationQueueItem(data) {
+      return data.keys().hasAll([
+          'type', 'targetLegendas', 'title', 'body', 'url', 'tab', 'tag',
+          'status', 'createdByUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'type', 'targetLegendas', 'title', 'body', 'url', 'tab', 'tag',
+          'status', 'createdByUid', 'createdAt'
+        ])
+        && data.type is string && data.type.size() >= 1 && data.type.size() <= 60
+        && data.targetLegendas is list && data.targetLegendas.size() >= 1 && data.targetLegendas.size() <= 30
+        && data.targetLegendas[0] is string && data.targetLegendas[0].size() >= 1 && data.targetLegendas[0].size() <= 8
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 200
+        && data.tab is string && data.tab.size() <= 40
+        && data.tag is string && data.tag.size() >= 1 && data.tag.size() <= 120
+        && data.status == 'pending'
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
     function isValidRosterChange(data) {
       return data.keys().hasAll([
           'effectiveMonth', 'memberId', 'memberLabel', 'changes',
@@ -657,6 +679,17 @@ service cloud.firestore {
       allow get: if isValidId(logId) && isSuperAdmin();
       allow list: if isSuperAdmin();
       allow write: if false;
+    }
+
+    match /notifications_queue/{notifId} {
+      allow get: if isValidId(notifId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(notifId) && isAuthorizedMember()
+        && isValidNotificationQueueItem(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(notifId) && isSuperAdmin();
     }
 
     match /permutas/{permutaId} {

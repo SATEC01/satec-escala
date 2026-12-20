@@ -13,7 +13,6 @@ const BRAZIL_TZ = 'America/Sao_Paulo';
 const DRY_RUN = String(process.env.DRY_RUN || '').toLowerCase() === 'true';
 const TARGET_DATE_ENV = (process.env.TARGET_DATE || '').trim();
 const TEST_LEGENDA = (process.env.TEST_LEGENDA || '').trim().toUpperCase();
-const MODE = (process.env.NOTIFY_MODE || 'all').trim().toLowerCase(); // 'all' | 'permutas'
 
 const STALE_TOKEN_ERROR_CODES = new Set([
   'messaging/registration-token-not-registered',
@@ -73,6 +72,83 @@ function formatBrFull(isoDate) {
   return `${d}/${m}/${y}`;
 }
 
+async function loadActiveTokensByLegenda(db) {
+  const [tokensSnap, teamSnap, rosterSnap, rosterPrivSnap] = await Promise.all([
+    db.collection('push_tokens').where('enabled', '==', true).get(),
+    db.collection('team_members').get(),
+    db.collection('roster').get(),
+    db.collection('roster_private').get(),
+  ]);
+
+  const emailToLegenda = new Map();
+
+  for (const d of teamSnap.docs) {
+    const data = d.data();
+    const emailLower = String(data.emailLower || d.id)
+      .trim()
+      .toLowerCase();
+    const leg = String(data.legenda || '')
+      .trim()
+      .toUpperCase();
+    if (emailLower && leg) {
+      emailToLegenda.set(emailLower, leg);
+    }
+  }
+
+  const rosterLegById = new Map();
+  for (const d of rosterSnap.docs) {
+    const leg = String(d.data().legenda || '')
+      .trim()
+      .toUpperCase();
+    if (leg) rosterLegById.set(d.id, leg);
+  }
+  for (const d of rosterPrivSnap.docs) {
+    const emailLower = String(data.emailLower || data.email || '')
+      .trim()
+      .toLowerCase();
+    const leg = rosterLegById.get(d.id);
+    if (emailLower && leg && !emailToLegenda.has(emailLower)) {
+      emailToLegenda.set(emailLower, leg);
+    }
+  }
+
+  const tokensByLegenda = new Map();
+  const allTokens = [];
+
+  for (const d of tokensSnap.docs) {
+    const data = d.data();
+    const token = String(data.token || '').trim();
+    if (!token) continue;
+
+    const emailLower = String(data.emailLower || '')
+      .trim()
+      .toLowerCase();
+    const resolvedLegenda =
+      emailToLegenda.get(emailLower) ||
+      String(data.legenda || '')
+        .trim()
+        .toUpperCase();
+
+    const tokenEntry = {
+      id: d.id,
+      token,
+      uid: String(data.uid || ''),
+      emailLower,
+      legenda: resolvedLegenda,
+    };
+    allTokens.push(tokenEntry);
+
+    if (resolvedLegenda) {
+      if (!tokensByLegenda.has(resolvedLegenda)) {
+        tokensByLegenda.set(resolvedLegenda, []);
+      }
+      tokensByLegenda.get(resolvedLegenda).push(tokenEntry);
+    }
+  }
+
+  return { tokensByLegenda, allTokens };
+}
+
 async function sendToTokens({
   db,
   messaging,
@@ -82,9 +158,7 @@ async function sendToTokens({
   url,
   tab,
   tag,
-  dedupKey,
-  meta,
-  skipDedupWrite = false,
+  logLabel,
 }) {
   if (tokens.length === 0) {
     return { sent: 0, failed: 0, skippedNoToken: true };
@@ -92,7 +166,7 @@ async function sendToTokens({
 
   if (DRY_RUN) {
     console.log(
-      `[DRY-RUN] Enviaria push (${dedupKey}) para ${tokens.length} dispositivo(s): "${title}" — "${body}"`
+      `[DRY-RUN] Enviaria push (${logLabel}) para ${tokens.length} dispositivo(s): "${title}" — "${body}"`
     );
     return { sent: tokens.length, failed: 0, skippedNoToken: false };
   }
@@ -136,21 +210,172 @@ async function sendToTokens({
     }
   }
 
-  if (sent > 0 && !skipDedupWrite) {
-    await db
+  return { sent, failed, skippedNoToken: false };
+}
+
+/**
+ * Gera na fila única (notifications_queue) os lembretes diários de calendário
+ * (serviço de amanhã + indisponibilidade prevista a <= 60 dias).
+ * Executa 1x por dia na primeira rodada (07h BRT), sem horário específico.
+ */
+async function enqueueDailyCalendarReminders(db, todayIso) {
+  const isManualTargetDate = TARGET_DATE_ENV !== '';
+  const dailyMarkerId = `daily_check_${todayIso}`;
+
+  if (!isManualTargetDate) {
+    const markerSnap = await db
       .collection('notification_log')
-      .doc(dedupKey)
-      .set({
-        dedupKey,
-        title,
-        sentCount: sent,
-        failedCount: failed,
-        ...meta,
-        sentAt: FieldValue.serverTimestamp(),
-      });
+      .doc(dailyMarkerId)
+      .get();
+    if (markerSnap.exists) {
+      return { checked: false, enqueued: 0, dryRunItems: [] };
+    }
   }
 
-  return { sent, failed, skippedNoToken: false };
+  const tomorrowIso = addDaysIso(todayIso, 1);
+  const tomorrowMonthKey = tomorrowIso.slice(0, 7);
+  const tomorrowDay = Number(tomorrowIso.slice(8, 10));
+
+  const [settingsSnap, monthSnap, unavailSnap] = await Promise.all([
+    db.collection('settings').doc('global').get(),
+    db.collection('months').doc(tomorrowMonthKey).get(),
+    db.collection('unavailabilities').get(),
+  ]);
+
+  const turnoInicio =
+    (settingsSnap.exists &&
+      String(settingsSnap.data()?.turnoInicio || '').trim()) ||
+    '06:30';
+
+  const candidates = [];
+
+  // 1. Lembrete de serviço amanhã na SUP
+  if (!monthSnap.exists) {
+    console.log(
+      `Check diário (${todayIso}): escala ${tomorrowMonthKey} não encontrada para verificar serviço de amanhã (${tomorrowIso}).`
+    );
+  } else {
+    const monthData = monthSnap.data();
+    if (monthData.status !== 'archived' && Array.isArray(monthData.days)) {
+      const tomorrowRow = monthData.days.find(
+        (row) => Number(row?.day) === tomorrowDay
+      );
+      if (tomorrowRow) {
+        const scheduledLegendas = Array.from(
+          new Set(
+            [tomorrowRow.turno1, tomorrowRow.turno2]
+              .map((v) => String(v || '').trim().toUpperCase())
+              .filter(Boolean)
+          )
+        );
+        console.log(
+          `Check diário (${todayIso}): serviço de amanhã (${tomorrowIso}) -> [${
+            scheduledLegendas.join(', ') || 'nenhum'
+          }].`
+        );
+        for (const leg of scheduledLegendas) {
+          candidates.push({
+            id: `duty_${tomorrowIso}_${leg}`,
+            type: 'duty_tomorrow',
+            targetLegendas: [leg],
+            title: 'Serviço amanhã — Escala TIOP',
+            body: `Não esqueça que amanhã (${formatBrShort(
+              tomorrowIso
+            )}) você está de serviço na SUP (início às ${turnoInicio}).`,
+            url: '/?tab=inicio',
+            tab: 'inicio',
+            tag: `duty-${tomorrowIso}-${leg}`,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Lembrete de indisponibilidade prevista a <= 60 dias do início
+  for (const d of unavailSnap.docs) {
+    const data = d.data();
+    const status = String(data.status || '');
+    if (status === 'rejected' || status === 'cancelled') continue;
+
+    const situation =
+      data.situation === 'previsto' ? 'previsto' : 'confirmado';
+    if (situation !== 'previsto') continue;
+
+    const startDate = String(data.startDate || '').trim();
+    const endDate = String(data.endDate || startDate).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) continue;
+
+    const daysUntilStart = diffDaysIso(startDate, todayIso);
+    if (daysUntilStart < 1 || daysUntilStart > 60) continue;
+
+    const leg = String(data.legenda || '')
+      .trim()
+      .toUpperCase();
+    if (!leg) continue;
+
+    const reason = String(data.reason || 'Indisponibilidade').trim();
+    const periodText =
+      endDate && endDate !== startDate
+        ? `${formatBrFull(startDate)} a ${formatBrFull(endDate)}`
+        : formatBrFull(startDate);
+    const daysLabel =
+      daysUntilStart === 1 ? 'amanhã' : `em ${daysUntilStart} dias`;
+
+    candidates.push({
+      id: `unavail_60d_${d.id}`,
+      type: 'unavailability_60d',
+      targetLegendas: [leg],
+      title: 'Indisponibilidade sem confirmação — Escala TIOP',
+      body: `Você ainda não confirmou uma indisponibilidade prevista (${reason}, ${periodText} — inicia ${daysLabel}).`,
+      url: '/?tab=indisponibilidades',
+      tab: 'indisponibilidades',
+      tag: `unavail-60d-${d.id}`,
+    });
+  }
+
+  let enqueued = 0;
+  const dryRunItems = [];
+
+  for (const item of candidates) {
+    const [existingQueueSnap, legacyLogSnap] = await Promise.all([
+      db.collection('notifications_queue').doc(item.id).get(),
+      db.collection('notification_log').doc(item.id).get(),
+    ]);
+
+    if (existingQueueSnap.exists || legacyLogSnap.exists) {
+      if (!DRY_RUN) continue;
+    }
+
+    if (DRY_RUN) {
+      dryRunItems.push(item);
+      continue;
+    }
+
+    await db.collection('notifications_queue').doc(item.id).set({
+      type: item.type,
+      targetLegendas: item.targetLegendas,
+      title: item.title,
+      body: item.body,
+      url: item.url,
+      tab: item.tab,
+      tag: item.tag,
+      status: 'pending',
+      createdByUid: 'system_cron',
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    enqueued++;
+  }
+
+  if (!DRY_RUN && !isManualTargetDate) {
+    await db.collection('notification_log').doc(dailyMarkerId).set({
+      type: 'daily_calendar_check',
+      dateIso: todayIso,
+      enqueuedCount: enqueued,
+      checkedAt: FieldValue.serverTimestamp(),
+    });
+  }
+
+  return { checked: true, enqueued, dryRunItems };
 }
 
 async function main() {
@@ -180,95 +405,18 @@ async function main() {
   const messaging = getMessaging(app);
 
   const todayIso = getTodayIsoInBrazil();
-  const tomorrowIso = addDaysIso(todayIso, 1);
-  const tomorrowMonthKey = tomorrowIso.slice(0, 7);
-  const tomorrowDay = Number(tomorrowIso.slice(8, 10));
-
   console.log(
-    `Escala TIOP — Rotina de notificações (${MODE}) | Hoje (BRT): ${todayIso} | Modo: ${
+    `Escala TIOP — Central de Notificações | Data (BRT): ${todayIso} | Modo: ${
       DRY_RUN ? 'DRY-RUN' : 'PRODUÇÃO'
     }`
   );
 
-  const [tokensSnap, teamSnap, rosterSnap, rosterPrivSnap, permutasSnap] =
-    await Promise.all([
-      db.collection('push_tokens').where('enabled', '==', true).get(),
-      db.collection('team_members').get(),
-      db.collection('roster').get(),
-      db.collection('roster_private').get(),
-      db.collection('permutas').orderBy('createdAt', 'desc').limit(100).get(),
-    ]);
-
-  // Build email -> legenda map
-  const emailToLegenda = new Map();
-
-  for (const d of teamSnap.docs) {
-    const data = d.data();
-    const emailLower = String(data.emailLower || d.id)
-      .trim()
-      .toLowerCase();
-    const leg = String(data.legenda || '')
-      .trim()
-      .toUpperCase();
-    if (emailLower && leg) {
-      emailToLegenda.set(emailLower, leg);
-    }
-  }
-
-  const rosterLegById = new Map();
-  for (const d of rosterSnap.docs) {
-    const leg = String(d.data().legenda || '')
-      .trim()
-      .toUpperCase();
-    if (leg) rosterLegById.set(d.id, leg);
-  }
-  for (const d of rosterPrivSnap.docs) {
-    const emailLower = String(d.data().emailLower || d.data().email || '')
-      .trim()
-      .toLowerCase();
-    const leg = rosterLegById.get(d.id);
-    if (emailLower && leg && !emailToLegenda.has(emailLower)) {
-      emailToLegenda.set(emailLower, leg);
-    }
-  }
-
-  const tokensByLegenda = new Map();
-  let totalTokens = 0;
-
-  for (const d of tokensSnap.docs) {
-    const data = d.data();
-    const token = String(data.token || '').trim();
-    if (!token) continue;
-    totalTokens++;
-
-    const emailLower = String(data.emailLower || '')
-      .trim()
-      .toLowerCase();
-    const resolvedLegenda =
-      emailToLegenda.get(emailLower) ||
-      String(data.legenda || '')
-        .trim()
-        .toUpperCase();
-
-    if (!resolvedLegenda) continue;
-    if (!tokensByLegenda.has(resolvedLegenda)) {
-      tokensByLegenda.set(resolvedLegenda, []);
-    }
-    tokensByLegenda.get(resolvedLegenda).push({
-      id: d.id,
-      token,
-      uid: String(data.uid || ''),
-      emailLower,
-      legenda: resolvedLegenda,
-    });
-  }
-
-  console.log(
-    `Dispositivos ativos: ${totalTokens} (${tokensByLegenda.size} supervisor(es) com legenda).`
-  );
-
-  // Modo de teste direto para uma legenda específica (disparado manualmente no Actions)
+  // 1. Modo de teste direto para uma legenda específica (disparado manualmente no Actions)
   if (TEST_LEGENDA) {
+    const { tokensByLegenda, allTokens } = await loadActiveTokensByLegenda(db);
+    console.log(
+      `Dispositivos ativos: ${allTokens.length} (${tokensByLegenda.size} supervisor(es) com legenda).`
+    );
     const targets = tokensByLegenda.get(TEST_LEGENDA) || [];
     if (targets.length === 0) {
       console.log(
@@ -288,9 +436,7 @@ async function main() {
       url: '/?tab=inicio',
       tab: 'inicio',
       tag: `test-${Date.now()}`,
-      dedupKey: `test_${TEST_LEGENDA}_${Date.now()}`,
-      meta: { type: 'manual_test', legenda: TEST_LEGENDA },
-      skipDedupWrite: true,
+      logLabel: `test_${TEST_LEGENDA}`,
     });
 
     console.log(
@@ -299,318 +445,138 @@ async function main() {
     return;
   }
 
-  let dutySentTotal = 0;
-  let unavailSentTotal = 0;
-  let permutaSentTotal = 0;
+  // 2. Gera lembretes diários de calendário na fila única (1x por dia, na 1ª rodada às 07h)
+  const dailyCheck = await enqueueDailyCalendarReminders(db, todayIso);
+  if (dailyCheck.checked) {
+    console.log(
+      `Check diário concluído: ${dailyCheck.enqueued} lembrete(s) enfileirado(s).`
+    );
+  }
 
-  // ---------------------------------------------------------------------------
-  // REGRAS DIÁRIAS (somente quando MODE === 'all')
-  // ---------------------------------------------------------------------------
-  if (MODE === 'all' && totalTokens > 0) {
-    const [settingsSnap, monthSnap, unavailSnap] = await Promise.all([
-      db.collection('settings').doc('global').get(),
-      db.collection('months').doc(tomorrowMonthKey).get(),
-      db.collection('unavailabilities').get(),
-    ]);
+  // 3. Processa a fila única (notifications_queue onde status == 'pending')
+  const pendingSnap = await db
+    .collection('notifications_queue')
+    .where('status', '==', 'pending')
+    .limit(100)
+    .get();
 
-    const turnoInicio =
-      (settingsSnap.exists &&
-        String(settingsSnap.data()?.turnoInicio || '').trim()) ||
-      '06:30';
+  const pendingItems = pendingSnap.docs.map((d) => ({
+    id: d.id,
+    ref: d.ref,
+    ...d.data(),
+  }));
 
-    // REGRA 1: Lembrete de serviço amanhã na SUP
-    if (!monthSnap.exists) {
-      console.log(
-        `Escala ${tomorrowMonthKey} não encontrada para verificar serviço de amanhã (${tomorrowIso}).`
-      );
+  if (DRY_RUN && dailyCheck.dryRunItems.length > 0) {
+    for (const item of dailyCheck.dryRunItems) {
+      if (!pendingItems.some((p) => p.id === item.id)) {
+        pendingItems.push({ ...item, ref: null });
+      }
+    }
+  }
+
+  if (pendingItems.length === 0) {
+    console.log('Fila vazia (0 notificações pendentes). Encerrando.');
+    return;
+  }
+
+  // Só carrega push_tokens e cadastro quando realmente há notificações pendentes
+  const { tokensByLegenda, allTokens } = await loadActiveTokensByLegenda(db);
+  console.log(
+    `Processando ${pendingItems.length} notificação(ões) pendente(s) | Dispositivos ativos: ${allTokens.length}.`
+  );
+
+  let sentDocs = 0;
+  let skippedDocs = 0;
+  let failedDocs = 0;
+  let totalPushDelivered = 0;
+
+  for (const item of pendingItems) {
+    const targetLegendas = Array.isArray(item.targetLegendas)
+      ? item.targetLegendas
+          .map((l) => String(l || '').trim().toUpperCase())
+          .filter(Boolean)
+      : [];
+
+    const title = String(item.title || 'Escala TIOP').trim();
+    const body = String(item.body || '').trim();
+    const url = String(item.url || '/?tab=inicio').trim();
+    const tab = String(item.tab || 'inicio').trim();
+    const tag = String(item.tag || item.id).trim();
+
+    // Evita reenviar algo já entregue pelo histórico legado (notification_log)
+    if (item.ref && !DRY_RUN) {
+      const legacySnap = await db
+        .collection('notification_log')
+        .doc(item.id)
+        .get();
+      if (legacySnap.exists) {
+        await item.ref.update({
+          status: 'skipped',
+          skipReason: 'already_in_legacy_log',
+          processedAt: FieldValue.serverTimestamp(),
+        });
+        skippedDocs++;
+        continue;
+      }
+    }
+
+    // Resolve dispositivos destinatários (suporta legenda(s) específica(s) ou '*' para todos)
+    let recipientTokens = [];
+    if (targetLegendas.includes('*')) {
+      recipientTokens = allTokens;
     } else {
-      const monthData = monthSnap.data();
-      if (monthData.status !== 'archived' && Array.isArray(monthData.days)) {
-        const tomorrowRow = monthData.days.find(
-          (row) => Number(row?.day) === tomorrowDay
-        );
-
-        if (tomorrowRow) {
-          const scheduledLegendas = Array.from(
-            new Set(
-              [tomorrowRow.turno1, tomorrowRow.turno2]
-                .map((v) => String(v || '').trim().toUpperCase())
-                .filter(Boolean)
-            )
-          );
-
-          console.log(
-            `Serviço de amanhã (${tomorrowIso}): escalado(s) [${scheduledLegendas.join(', ') || 'nenhum'}].`
-          );
-
-          for (const leg of scheduledLegendas) {
-            const dedupKey = `duty_${tomorrowIso}_${leg}`;
-            const alreadyLogged = await db
-              .collection('notification_log')
-              .doc(dedupKey)
-              .get();
-
-            if (alreadyLogged.exists && !DRY_RUN) {
-              console.log(`Aviso ${dedupKey} já enviado anteriormente (ignorado).`);
-              continue;
-            }
-
-            const targets = tokensByLegenda.get(leg) || [];
-            if (targets.length === 0) {
-              console.log(
-                `Supervisor ${leg} escalado em ${tomorrowIso}, mas sem dispositivo ativo.`
-              );
-              continue;
-            }
-
-            const result = await sendToTokens({
-              db,
-              messaging,
-              tokens: targets,
-              title: 'Serviço amanhã — Escala TIOP',
-              body: `Não esqueça que amanhã (${formatBrShort(
-                tomorrowIso
-              )}) você está de serviço na SUP (início às ${turnoInicio}).`,
-              url: '/?tab=inicio',
-              tab: 'inicio',
-              tag: `duty-${tomorrowIso}-${leg}`,
-              dedupKey,
-              meta: {
-                type: 'duty_tomorrow',
-                legenda: leg,
-                dutyDate: tomorrowIso,
-              },
-            });
-
-            dutySentTotal += result.sent;
+      const seenTokenIds = new Set();
+      for (const leg of targetLegendas) {
+        for (const tok of tokensByLegenda.get(leg) || []) {
+          if (!seenTokenIds.has(tok.id)) {
+            seenTokenIds.add(tok.id);
+            recipientTokens.push(tok);
           }
         }
       }
     }
 
-    // REGRA 2: Lembrete de indisponibilidade prevista a <= 60 dias do início
-    for (const d of unavailSnap.docs) {
-      const data = d.data();
-      const status = String(data.status || '');
-      if (status === 'rejected' || status === 'cancelled') continue;
+    const res = await sendToTokens({
+      db,
+      messaging,
+      tokens: recipientTokens,
+      title,
+      body,
+      url,
+      tab,
+      tag,
+      logLabel: `${item.id} -> [${targetLegendas.join(',')}]`,
+    });
 
-      const situation =
-        data.situation === 'previsto' ? 'previsto' : 'confirmado';
-      if (situation !== 'previsto') continue;
+    totalPushDelivered += res.sent;
 
-      const startDate = String(data.startDate || '').trim();
-      const endDate = String(data.endDate || startDate).trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) continue;
+    const finalStatus = res.skippedNoToken
+      ? 'skipped'
+      : res.sent > 0
+      ? 'sent'
+      : 'failed';
 
-      const daysUntilStart = diffDaysIso(startDate, todayIso);
-      if (daysUntilStart < 1 || daysUntilStart > 60) continue;
+    if (finalStatus === 'sent') sentDocs++;
+    else if (finalStatus === 'skipped') skippedDocs++;
+    else failedDocs++;
 
-      const leg = String(data.legenda || '')
-        .trim()
-        .toUpperCase();
-      if (!leg) continue;
-
-      const dedupKey = `unavail_60d_${d.id}`;
-      const alreadyLogged = await db
-        .collection('notification_log')
-        .doc(dedupKey)
-        .get();
-
-      if (alreadyLogged.exists && !DRY_RUN) continue;
-
-      const targets = tokensByLegenda.get(leg) || [];
-      if (targets.length === 0) continue;
-
-      const reason = String(data.reason || 'Indisponibilidade').trim();
-      const periodText =
-        endDate && endDate !== startDate
-          ? `${formatBrFull(startDate)} a ${formatBrFull(endDate)}`
-          : formatBrFull(startDate);
-      const daysLabel =
-        daysUntilStart === 1 ? 'amanhã' : `em ${daysUntilStart} dias`;
-
-      const result = await sendToTokens({
-        db,
-        messaging,
-        tokens: targets,
-        title: 'Indisponibilidade sem confirmação — Escala TIOP',
-        body: `Você ainda não confirmou uma indisponibilidade prevista (${reason}, ${periodText} — inicia ${daysLabel}).`,
-        url: '/?tab=indisponibilidades',
-        tab: 'indisponibilidades',
-        tag: `unavail-60d-${d.id}`,
-        dedupKey,
-        meta: {
-          type: 'unavailability_60d',
-          legenda: leg,
-          unavailabilityId: d.id,
-          startDate,
-          daysUntilStart,
-        },
+    if (!DRY_RUN && item.ref) {
+      await item.ref.update({
+        status: finalStatus,
+        sentCount: res.sent,
+        failedCount: res.failed,
+        ...(res.skippedNoToken ? { skipReason: 'no_active_token' } : {}),
+        sentAt: FieldValue.serverTimestamp(),
       });
-
-      unavailSentTotal += result.sent;
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // REGRA 3 & 4: Notificações Push de Permutas
-  // ---------------------------------------------------------------------------
-  if (totalTokens > 0) {
-    for (const d of permutasSnap.docs) {
-      const data = d.data();
-      const status = String(data.status || '');
-      const type = data.type === 'simples' ? 'simples' : 'casada';
-      const reqLeg = String(data.requesterLegenda || '').trim().toUpperCase();
-      const tgtLeg = String(data.targetLegenda || '').trim().toUpperCase();
-      const reqName = String(data.requesterName || reqLeg).trim();
-      const tgtName = String(data.targetName || tgtLeg).trim();
-      const fromDate = String(data.fromDate || '').trim();
-      const toDate = String(data.toDate || '').trim();
-
-      if (!reqLeg || !tgtLeg || !fromDate) continue;
-
-      // 3A: Nova permuta pendente -> avisar Supervisor B
-      if (status === 'pending') {
-        const dedupKey = `permuta_req_${d.id}`;
-        const alreadyLogged = await db
-          .collection('notification_log')
-          .doc(dedupKey)
-          .get();
-        if (alreadyLogged.exists && !DRY_RUN) continue;
-
-        const swapDetail =
-          type === 'casada' && toDate
-            ? `troca casada: sair do dia ${formatBrFull(
-                fromDate
-              )} e assumir o seu serviço de ${formatBrFull(toDate)}`
-            : `troca simples: passar para você o serviço do dia ${formatBrFull(
-                fromDate
-              )}`;
-
-        const title = 'Solicitação de permuta — Escala TIOP';
-        const body = `${reqName} solicitou ${swapDetail}. Abra o app para aceitar ou recusar.`;
-
-        const targets = tokensByLegenda.get(tgtLeg) || [];
-        const pushRes = await sendToTokens({
-          db,
-          messaging,
-          tokens: targets,
-          title,
-          body,
-          url: '/?tab=inicio',
-          tab: 'inicio',
-          tag: `permuta-req-${d.id}`,
-          dedupKey,
-          meta: {
-            type: 'permuta_request',
-            permutaId: d.id,
-            targetLegenda: tgtLeg,
-          },
-        });
-
-        permutaSentTotal += pushRes.sent;
-      }
-
-      // 3B: Permuta executada pelo admin/escalante ou aceita/recusada
-      if (status === 'approved' || status === 'rejected') {
-        const responderRole = String(data.respondedByRole || '').trim();
-        const responderUid = String(data.respondedByUid || '').trim();
-        const requesterUid = String(data.requesterUid || '').trim();
-        const isDirectAdminExec =
-          status === 'approved' &&
-          responderRole === 'admin' &&
-          responderUid !== '' &&
-          responderUid === requesterUid;
-
-        const dedupKey = isDirectAdminExec
-          ? `permuta_exec_${d.id}`
-          : `permuta_res_${d.id}`;
-        const alreadyLogged = await db
-          .collection('notification_log')
-          .doc(dedupKey)
-          .get();
-        if (alreadyLogged.exists && !DRY_RUN) continue;
-
-        const responderName = String(data.respondedByName || tgtName).trim();
-        const accepted = status === 'approved';
-        const summary =
-          type === 'casada' && toDate
-            ? `${reqName} (${formatBrShort(fromDate)}) ⇄ ${tgtName} (${formatBrShort(
-                toDate
-              )})`
-            : `${reqName} (${formatBrShort(fromDate)}) → ${tgtName}`;
-
-        const title = isDirectAdminExec
-          ? 'Permuta executada — Escala TIOP'
-          : accepted
-            ? 'Permuta aceita — Escala TIOP'
-            : 'Permuta recusada — Escala TIOP';
-
-        const body = isDirectAdminExec
-          ? `${responderName} executou uma permuta ${type} (${summary}). A escala já foi atualizada.`
-          : accepted
-            ? `${responderName} aceitou a permuta (${summary}). A escala já foi atualizada.`
-            : `${responderName} recusou a solicitação de permuta (${summary}).`;
-
-        // Quando o admin executa diretamente ou aceita em nome dos envolvidos,
-        // ambos os supervisores (A e B) são alertados.
-        const notifyBoth =
-          isDirectAdminExec || (accepted && responderRole === 'admin');
-        const recipientLegendas =
-          notifyBoth && tgtLeg !== reqLeg ? [reqLeg, tgtLeg] : [reqLeg];
-
-        let totalPushForRecord = 0;
-
-        for (const recLeg of recipientLegendas) {
-          const targets = tokensByLegenda.get(recLeg) || [];
-          const pushRes = await sendToTokens({
-            db,
-            messaging,
-            tokens: targets,
-            title,
-            body,
-            url: '/?tab=permutas',
-            tab: 'permutas',
-            tag: `${isDirectAdminExec ? 'permuta-exec' : 'permuta-res'}-${d.id}-${recLeg}`,
-            dedupKey,
-            meta: {
-              type: isDirectAdminExec ? 'permuta_executed' : 'permuta_response',
-              permutaId: d.id,
-              legenda: recLeg,
-            },
-            skipDedupWrite: true,
-          });
-
-          totalPushForRecord += pushRes.sent;
-          permutaSentTotal += pushRes.sent;
-        }
-
-        if (!DRY_RUN && totalPushForRecord > 0) {
-          await db
-            .collection('notification_log')
-            .doc(dedupKey)
-            .set({
-              dedupKey,
-              title,
-              type: isDirectAdminExec ? 'permuta_executed' : 'permuta_response',
-              permutaId: d.id,
-              requesterLegenda: reqLeg,
-              targetLegenda: tgtLeg,
-              notifiedBoth: notifyBoth,
-              sentCount: totalPushForRecord,
-              sentAt: FieldValue.serverTimestamp(),
-            });
-        }
-      }
     }
   }
 
   console.log(
-    `Concluído! Serviço: ${dutySentTotal} | Indisponibilidade: ${unavailSentTotal} | Permutas: ${permutaSentTotal}.`
+    `Concluído! Fila processada: ${pendingItems.length} (enviadas: ${sentDocs}, sem aparelho/ignoradas: ${skippedDocs}, falhas: ${failedDocs}) | Push entregues: ${totalPushDelivered}.`
   );
 }
 
 main().catch((err) => {
-  console.error('Erro ao executar rotina de notificações:', err);
+  console.error('Erro ao executar central de notificações:', err);
   process.exit(1);
 });

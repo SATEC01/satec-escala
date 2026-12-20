@@ -1,9 +1,9 @@
-name: Daily Push Notifications (Escala TIOP)
+name: Push Notifications (Escala TIOP)
 
 on:
   schedule:
-    # 15:00 UTC = 12:00 Horário de Brasília (America/Sao_Paulo, UTC-3)
-    - cron: '0 15 * * *'
+    # A cada 30 min entre 07h e 23h (Brasília, UTC-3 -> 10h-23h e 00h-02h UTC)
+    - cron: '*/30 10-23,0-2 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       target_date:
-        description: 'Data de referência opcional (YYYY-MM-DD) para testes'
+        description: 'Data de referência opcional (YYYY-MM-DD) para testar lembretes diários'
         required: false
         type: string
         default: ''
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 jobs:
-  send_daily_notifications:
+  process_notifications_queue:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,10 +40,9 @@ jobs:
           echo '{"private":true,"type":"module"}' > scripts/package.json
           npm --prefix scripts install --no-audit --no-fund firebase-admin
 
-      - name: Run daily notification check
+      - name: Process unified notifications queue
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          NOTIFY_MODE: all
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           TARGET_DATE: ${{ inputs.target_date || '' }}
           TEST_LEGENDA: ${{ inputs.test_legenda || '' }}

@@ -58,6 +58,7 @@ import {
   deleteRosterChange,
   deleteRosterMemberFull,
   deleteUnavailability,
+  enqueueNotification,
   fetchAdminsCollection,
   fetchAllMonths,
   fetchAuditLogs,
@@ -1603,6 +1604,27 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       // 3. Aplica o ajuste na tabela da escala
       await commitSwapToMonths(prepared);
 
+      const execShortFrom = payload.fromDate.split('-').slice(1).reverse().join('/');
+      const execShortTo = payload.toDate
+        ? payload.toDate.split('-').slice(1).reverse().join('/')
+        : '';
+      const execSummary =
+        payload.type === 'casada' && execShortTo
+          ? `${reqName} (${execShortFrom}) ⇄ ${tgtName} (${execShortTo})`
+          : `${reqName} (${execShortFrom}) → ${tgtName}`;
+
+      await enqueueNotification({
+        id: `permuta_exec_${createdId}`,
+        type: 'permuta_executed',
+        targetLegendas: tgtLeg !== reqLeg ? [reqLeg, tgtLeg] : [reqLeg],
+        title: 'Permuta executada — Escala TIOP',
+        body: `${currentUserLabel} executou uma permuta ${payload.type} (${execSummary}). A escala já foi atualizada.`,
+        url: '/?tab=permutas',
+        tab: 'permutas',
+        tag: `permuta-exec-${createdId}`,
+        createdByUid: user.uid,
+      });
+
       await logChange(
         'permuta',
         `Executou ${summary} [como Escalante/Admin] e aplicou a troca na escala${
@@ -1651,7 +1673,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
 
     // Supervisor solicita -> vai para aceite do substituto
-    await createPermuta({
+    const createdReqId = await createPermuta({
       type: payload.type,
       requesterUid: user.uid,
       requesterEmail: reqEmail,
@@ -1667,6 +1689,27 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       toDay: payload.toDay,
       toDate: payload.toDate,
       reason: payload.reason,
+    });
+
+    const swapDetail =
+      payload.type === 'casada' && payload.toDate
+        ? `troca casada: sair do dia ${formatBrDate(
+            payload.fromDate
+          )} e assumir o seu serviço de ${formatBrDate(payload.toDate)}`
+        : `troca simples: passar para você o serviço do dia ${formatBrDate(
+            payload.fromDate
+          )}`;
+
+    await enqueueNotification({
+      id: `permuta_req_${createdReqId}`,
+      type: 'permuta_request',
+      targetLegendas: [tgtLeg],
+      title: 'Solicitação de permuta — Escala TIOP',
+      body: `${reqName} solicitou ${swapDetail}. Abra o app para aceitar ou recusar.`,
+      url: '/?tab=inicio',
+      tab: 'inicio',
+      tag: `permuta-req-${createdReqId}`,
+      createdByUid: user.uid,
     });
 
     await logChange(
@@ -1730,6 +1773,34 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             item.fromDate
           )} → ${item.targetName || tgtLeg})`;
 
+    const swapShortFrom = item.fromDate.split('-').slice(1).reverse().join('/');
+    const swapShortTo = item.toDate
+      ? item.toDate.split('-').slice(1).reverse().join('/')
+      : '';
+    const notifSummary =
+      item.type === 'casada' && swapShortTo
+        ? `${item.requesterName || reqLeg} (${swapShortFrom}) ⇄ ${
+            item.targetName || tgtLeg
+          } (${swapShortTo})`
+        : `${item.requesterName || reqLeg} (${swapShortFrom}) → ${
+            item.targetName || tgtLeg
+          }`;
+
+    await enqueueNotification({
+      id: `permuta_res_${item.id}`,
+      type: 'permuta_response',
+      targetLegendas:
+        respondedByRole === 'admin' && tgtLeg !== reqLeg
+          ? [reqLeg, tgtLeg]
+          : [reqLeg],
+      title: 'Permuta aceita — Escala TIOP',
+      body: `${activeActorLabel} aceitou a permuta (${notifSummary}). A escala já foi atualizada.`,
+      url: '/?tab=permutas',
+      tab: 'permutas',
+      tag: `permuta-res-${item.id}`,
+      createdByUid: user.uid,
+    });
+
     await logChange(
       'permuta',
       `Aceitou ${swapDesc}${
@@ -1770,6 +1841,32 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         : `permuta simples (${item.requesterLegenda} ${formatBrDate(
             item.fromDate
           )} → ${item.targetLegenda})`;
+
+    const rejReqLeg = item.requesterLegenda.trim().toUpperCase();
+    const rejShortFrom = item.fromDate.split('-').slice(1).reverse().join('/');
+    const rejShortTo = item.toDate
+      ? item.toDate.split('-').slice(1).reverse().join('/')
+      : '';
+    const rejNotifSummary =
+      item.type === 'casada' && rejShortTo
+        ? `${item.requesterName || rejReqLeg} (${rejShortFrom}) ⇄ ${
+            item.targetName || tgtLeg
+          } (${rejShortTo})`
+        : `${item.requesterName || rejReqLeg} (${rejShortFrom}) → ${
+            item.targetName || tgtLeg
+          }`;
+
+    await enqueueNotification({
+      id: `permuta_res_${item.id}`,
+      type: 'permuta_response',
+      targetLegendas: [rejReqLeg],
+      title: 'Permuta recusada — Escala TIOP',
+      body: `${activeActorLabel} recusou a solicitação de permuta (${rejNotifSummary}).`,
+      url: '/?tab=permutas',
+      tab: 'permutas',
+      tag: `permuta-res-${item.id}`,
+      createdByUid: user.uid,
+    });
 
     await logChange(
       'permuta',
