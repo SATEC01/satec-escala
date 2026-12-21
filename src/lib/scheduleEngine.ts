@@ -48,6 +48,50 @@ export function getScheduleDisplayStatus(
   return { status: 'draft', label: 'Rascunho', shortLabel: 'Rasc.' };
 }
 
+const MONTH_SHORT_LOWER_PT = [
+  'jan',
+  'fev',
+  'mar',
+  'abr',
+  'mai',
+  'jun',
+  'jul',
+  'ago',
+  'set',
+  'out',
+  'nov',
+  'dez',
+];
+
+export function formatAccessTimestamp(
+  date: Date,
+  now: Date = new Date()
+): string {
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  const timeStr = `${hh}:${mm}:${ss}`;
+
+  const dateUtc = Date.UTC(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate()
+  );
+  const nowUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((nowUtc - dateUtc) / 86400000);
+
+  if (diffDays === 0) return timeStr;
+  if (diffDays === 1) return `ontem ${timeStr}`;
+  if (diffDays === 2) return `anteontem ${timeStr}`;
+
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mmm =
+    MONTH_SHORT_LOWER_PT[date.getMonth()] ||
+    String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  return `${dd}/${mmm}/${yyyy} ${timeStr}`;
+}
+
 /**
  * Retorna a carga horária diária do expediente conforme o dia da semana
  * (1=Dom, 2=Seg, 3=Ter, 4=Qua, 5=Qui, 6=Sex, 7=Sáb).

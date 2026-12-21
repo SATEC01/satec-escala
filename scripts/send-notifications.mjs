@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { cert, getApps, initializeApp } from 'firebase-admin/app';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -19,6 +19,16 @@ const STALE_TOKEN_ERROR_CODES = new Set([
   'messaging/invalid-registration-token',
   'messaging/invalid-argument',
 ]);
+
+// Tipos que gravam marquinha mínima em notification_log para evitar reenvio após exclusão da fila
+const DEDUP_LOG_TYPES = new Set([
+  'duty_tomorrow',
+  'unavailability_60d',
+  'schedule_draft',
+  'schedule_published',
+]);
+
+const LOG_RETENTION_DAYS = 90;
 
 function loadFirebaseAppletConfig() {
   const configPath = path.join(ROOT_DIR, 'firebase-applet-config.json');
@@ -373,9 +383,75 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
       enqueuedCount: enqueued,
       checkedAt: FieldValue.serverTimestamp(),
     });
+
+    // Limpeza diária automática: remove sobras já processadas da fila e logs com mais de 90 dias
+    await pruneExpiredNotificationRecords(db);
   }
 
   return { checked: true, enqueued, dryRunItems };
+}
+
+async function pruneExpiredNotificationRecords(db) {
+  let prunedQueue = 0;
+  let prunedLogs = 0;
+
+  // 1. Remove qualquer documento antigo não-pendente que ainda esteja em notifications_queue
+  const staleQueueSnap = await db
+    .collection('notifications_queue')
+    .where('status', 'in', ['sent', 'skipped', 'failed'])
+    .limit(200)
+    .get()
+    .catch(() => null);
+
+  if (staleQueueSnap && !staleQueueSnap.empty) {
+    const batch = db.batch();
+    for (const d of staleQueueSnap.docs) {
+      batch.delete(d.ref);
+      prunedQueue++;
+    }
+    await batch.commit();
+  }
+
+  // 2. Remove registros de controle em notification_log com mais de 90 dias
+  const cutoffMs = Date.now() - LOG_RETENTION_DAYS * 86400000;
+  const cutoffTs = Timestamp.fromMillis(cutoffMs);
+  const [oldSentSnap, oldCheckedSnap] = await Promise.all([
+    db
+      .collection('notification_log')
+      .where('sentAt', '<', cutoffTs)
+      .limit(200)
+      .get()
+      .catch(() => null),
+    db
+      .collection('notification_log')
+      .where('checkedAt', '<', cutoffTs)
+      .limit(200)
+      .get()
+      .catch(() => null),
+  ]);
+
+  const toDelete = new Map();
+  for (const snap of [oldSentSnap, oldCheckedSnap]) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      toDelete.set(d.id, d.ref);
+    }
+  }
+
+  if (toDelete.size > 0) {
+    const batch = db.batch();
+    for (const ref of toDelete.values()) {
+      batch.delete(ref);
+      prunedLogs++;
+    }
+    await batch.commit();
+  }
+
+  if (prunedQueue > 0 || prunedLogs > 0) {
+    console.log(
+      `Limpeza automática: ${prunedQueue} sobra(s) removida(s) da fila e ${prunedLogs} log(s) antigo(s) (> ${LOG_RETENTION_DAYS}d) removido(s).`
+    );
+  }
 }
 
 async function main() {
@@ -503,18 +579,14 @@ async function main() {
     const tab = String(item.tab || 'inicio').trim();
     const tag = String(item.tag || item.id).trim();
 
-    // Evita reenviar algo já entregue pelo histórico legado (notification_log)
+    // Evita reenviar algo já entregue anteriormente (notification_log) e limpa da fila
     if (item.ref && !DRY_RUN) {
       const legacySnap = await db
         .collection('notification_log')
         .doc(item.id)
         .get();
       if (legacySnap.exists) {
-        await item.ref.update({
-          status: 'skipped',
-          skipReason: 'already_in_legacy_log',
-          processedAt: FieldValue.serverTimestamp(),
-        });
+        await item.ref.delete();
         skippedDocs++;
         continue;
       }
@@ -561,18 +633,21 @@ async function main() {
     else failedDocs++;
 
     if (!DRY_RUN && item.ref) {
-      await item.ref.update({
-        status: finalStatus,
-        sentCount: res.sent,
-        failedCount: res.failed,
-        ...(res.skippedNoToken ? { skipReason: 'no_active_token' } : {}),
-        sentAt: FieldValue.serverTimestamp(),
-      });
+      const itemType = String(item.type || '').trim();
+      if (DEDUP_LOG_TYPES.has(itemType) && res.sent > 0) {
+        await db.collection('notification_log').doc(item.id).set({
+          type: itemType,
+          sentCount: res.sent,
+          sentAt: FieldValue.serverTimestamp(),
+        });
+      }
+      // Exclui imediatamente da fila após o processamento para não acumular lixo
+      await item.ref.delete();
     }
   }
 
   console.log(
-    `Concluído! Fila processada: ${pendingItems.length} (enviadas: ${sentDocs}, sem aparelho/ignoradas: ${skippedDocs}, falhas: ${failedDocs}) | Push entregues: ${totalPushDelivered}.`
+    `Concluído! Fila processada e limpa: ${pendingItems.length} (enviadas: ${sentDocs}, sem aparelho/ignoradas: ${skippedDocs}, falhas: ${failedDocs}) | Push entregues: ${totalPushDelivered}.`
   );
 }
 

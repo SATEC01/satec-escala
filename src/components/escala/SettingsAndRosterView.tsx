@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Save, Plus, Trash2, GripVertical } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Save, Plus, Trash2, GripVertical, Check, Loader2 } from 'lucide-react';
 import type {
   GlobalSettings,
   RosterChangePatch,
@@ -119,6 +119,13 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
+  const [inlineNotice, setInlineNotice] = useState<{
+    rowId: string;
+    text: string;
+  } | null>(null);
+  const inlineNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
   const [rosterMsg, setRosterMsg] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -137,6 +144,14 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   useEffect(() => {
     setOrderedRoster(roster);
   }, [roster]);
+
+  useEffect(() => {
+    return () => {
+      if (inlineNoticeTimerRef.current) {
+        clearTimeout(inlineNoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const excludedCount = useMemo(
     () => orderedRoster.filter((m) => Boolean(m.excluso)).length,
@@ -316,10 +331,37 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     );
     setSavingRowId(member.id);
     setRosterMsg(null);
+    if (inlineNoticeTimerRef.current) {
+      clearTimeout(inlineNoticeTimerRef.current);
+      inlineNoticeTimerRef.current = null;
+    }
     try {
       await onSaveMember(updated);
+      const changedParts: string[] = [];
+      if (patch.admin !== undefined) {
+        changedParts.push(`Admin: ${patch.admin ? 'Sim' : 'Não'}`);
+      } else if (patch.role !== undefined) {
+        changedParts.push(`Escalante: ${patch.role === 'admin' ? 'Sim' : 'Não'}`);
+      }
+      if (patch.sup !== undefined) {
+        changedParts.push(`Supervisor: ${patch.sup ? 'Sim' : 'Não'}`);
+      }
+      if (patch.fixo !== undefined) {
+        changedParts.push(`Fixo: ${patch.fixo ? 'Sim' : 'Não'}`);
+      }
+      const memberLabel = `${member.grad} ${member.nomeGuerra}`.trim() || member.nomeGuerra;
+      setInlineNotice({
+        rowId: member.id,
+        text: `${memberLabel} atualizado${
+          changedParts.length > 0 ? ` (${changedParts.join(', ')})` : ''
+        }`,
+      });
+      inlineNoticeTimerRef.current = setTimeout(() => {
+        setInlineNotice(null);
+      }, 4000);
     } catch (err) {
       setOrderedRoster(roster);
+      setInlineNotice(null);
       setRosterMsg({
         type: 'error',
         text: `Não foi possível atualizar: ${formatSaveError(err)}`,
@@ -378,6 +420,25 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {savingRowId ? (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <Loader2 className="w-3 h-3 animate-spin text-teal-700" />
+                <span>Salvando...</span>
+              </span>
+            ) : inlineNotice ? (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg"
+              >
+                <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>{inlineNotice.text}</span>
+              </span>
+            ) : null}
             {excludedCount > 0 && (
               <button
                 type="button"
@@ -484,6 +545,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                         ? 'opacity-40 bg-slate-100'
                         : isDragOver
                         ? 'bg-teal-50/70 outline outline-1 outline-teal-500'
+                        : inlineNotice?.rowId === m.id
+                        ? 'bg-emerald-50/70'
                         : m.excluso
                         ? 'opacity-60 bg-slate-50/80 text-slate-400 hover:bg-slate-50'
                         : !m.active

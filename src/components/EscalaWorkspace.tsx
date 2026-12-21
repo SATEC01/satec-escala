@@ -89,6 +89,7 @@ import {
   buildAgendaEvents,
   buildEmptyMonthDays,
   computeFixedDistributionQuotas,
+  formatAccessTimestamp,
   formatMonthKey,
   formatRosterChangeSummary,
   getAdjacentMonthKey,
@@ -157,6 +158,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 }) => {
   const [roleInfo, setRoleInfo] = useState<UserRoleInfo | null>(null);
   const [isLoadingBoot, setIsLoadingBoot] = useState(true);
+  const [lastLoadedAt, setLastLoadedAt] = useState<Date>(() => new Date());
+  const [accessNow, setAccessNow] = useState<Date>(() => new Date());
+  const lastLoadedAtRef = useRef<Date>(new Date());
+  const isRefreshingRef = useRef<boolean>(false);
+  const lastRefreshAttemptRef = useRef<number>(0);
+  const effectiveViewIsAdminRef = useRef<boolean>(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [isSeeding, setIsSeeding] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
@@ -397,17 +404,22 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
   }, []);
 
-  const loadWorkspaceData = useCallback(async () => {
-    setIsLoadingBoot(true);
-    setBootError(null);
-    try {
-      const resolved = await resolveUserRole(user.uid, user.email);
-      setRoleInfo(resolved);
-
-      if (!resolved.isAuthorized) {
-        setIsLoadingBoot(false);
-        return;
+  const loadWorkspaceData = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      isRefreshingRef.current = true;
+      if (!silent) {
+        setIsLoadingBoot(true);
+        setBootError(null);
       }
+      try {
+        const resolved = await resolveUserRole(user.uid, user.email);
+        setRoleInfo(resolved);
+
+        if (!resolved.isAuthorized) {
+          if (!silent) setIsLoadingBoot(false);
+          return;
+        }
 
       const [
         loadedSettings,
@@ -578,34 +590,46 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         now.getFullYear(),
         now.getMonth() + 1
       );
-      const normalizedMonths = loadedMonths.map((m) =>
-        m.monthKey < currentMonthKey && m.status !== 'archived'
-          ? { ...m, status: 'archived' as const }
-          : m
-      );
+      const prevCalendarMonthKey = getAdjacentMonthKey(currentMonthKey, -1);
+      const normalizedMonths = loadedMonths.map((m) => {
+        if (m.monthKey < prevCalendarMonthKey && m.status !== 'archived') {
+          return { ...m, status: 'archived' as const };
+        }
+        if (m.monthKey >= prevCalendarMonthKey && m.status === 'archived') {
+          const restoredStatus: MonthlySchedule['status'] =
+            m.publishedAt || m.hasOriginalSnapshot ? 'published' : 'draft';
+          return { ...m, status: restoredStatus };
+        }
+        return m;
+      });
 
       if (resolved.isAdmin) {
-        const toArchive = normalizedMonths.filter(
+        const statusChanged = normalizedMonths.filter(
           (m, idx) => m.status !== loadedMonths[idx].status
         );
-        if (toArchive.length > 0) {
-          await Promise.all(toArchive.map((m) => saveMonthlySchedule(m)));
-          const archiveEmail = (user.email || '').trim().toLowerCase();
-          const archiveAuthor =
-            archiveEmail.split('@')[0] || user.displayName || 'Sistema';
-          await Promise.all(
-            toArchive.map((m) =>
-              recordAuditLog({
-                uid: user.uid,
-                userEmail: user.email || '',
-                userName: archiveAuthor,
-                category: 'escala',
-                message: `Arquivou automaticamente a escala de ${
-                  MONTH_NAMES_PT[m.month - 1]
-                }/${m.year}.`,
-              })
-            )
+        if (statusChanged.length > 0) {
+          await Promise.all(statusChanged.map((m) => saveMonthlySchedule(m)));
+          const newlyArchived = statusChanged.filter(
+            (m) => m.status === 'archived'
           );
+          if (newlyArchived.length > 0) {
+            const archiveEmail = (user.email || '').trim().toLowerCase();
+            const archiveAuthor =
+              archiveEmail.split('@')[0] || user.displayName || 'Sistema';
+            await Promise.all(
+              newlyArchived.map((m) =>
+                recordAuditLog({
+                  uid: user.uid,
+                  userEmail: user.email || '',
+                  userName: archiveAuthor,
+                  category: 'escala',
+                  message: `Arquivou automaticamente a escala de ${
+                    MONTH_NAMES_PT[m.month - 1]
+                  }/${m.year}.`,
+                })
+              )
+            );
+          }
         }
       }
 
@@ -616,25 +640,33 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       setMonths(normalizedMonths);
       setUnavailabilities(loadedUnavailabilities);
 
+      const bootSelectableMonths = resolved.isAdmin
+        ? normalizedMonths
+        : normalizedMonths.filter(
+            (m) => getScheduleDisplayStatus(m).status !== 'open'
+          );
+
       let resolvedInitialMonth = selectedMonthKeyRef.current;
-      if (normalizedMonths.length > 0) {
+      if (bootSelectableMonths.length > 0) {
         if (
           selectedMonthKeyRef.current &&
-          normalizedMonths.some((m) => m.monthKey === selectedMonthKeyRef.current)
+          bootSelectableMonths.some(
+            (m) => m.monthKey === selectedMonthKeyRef.current
+          )
         ) {
           resolvedInitialMonth = selectedMonthKeyRef.current;
         } else if (
-          normalizedMonths.some((m) => m.monthKey === currentMonthKey)
+          bootSelectableMonths.some((m) => m.monthKey === currentMonthKey)
         ) {
           resolvedInitialMonth = currentMonthKey;
         } else {
-          const pastOrCurrent = normalizedMonths.filter(
+          const pastOrCurrent = bootSelectableMonths.filter(
             (m) => m.monthKey <= currentMonthKey
           );
           resolvedInitialMonth =
             pastOrCurrent.length > 0
               ? pastOrCurrent[pastOrCurrent.length - 1].monthKey
-              : normalizedMonths[normalizedMonths.length - 1].monthKey;
+              : bootSelectableMonths[bootSelectableMonths.length - 1].monthKey;
         }
         selectedMonthKeyRef.current = resolvedInitialMonth;
         setSelectedMonthKey(resolvedInitialMonth);
@@ -664,18 +696,106 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           historyDepthRef.current = 1;
         }
       }
+      const loadedNow = new Date();
+      lastLoadedAtRef.current = loadedNow;
+      setLastLoadedAt(loadedNow);
+      setAccessNow(loadedNow);
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Erro ao carregar dados do Firestore.';
-      setBootError(msg);
+      if (silent) {
+        console.warn('Falha na atualização automática em segundo plano:', err);
+      } else {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Erro ao carregar dados do Firestore.';
+        setBootError(msg);
+      }
     } finally {
-      setIsLoadingBoot(false);
+      isRefreshingRef.current = false;
+      if (!silent) {
+        setIsLoadingBoot(false);
+      }
     }
   }, [user.uid, user.email, user.displayName]);
 
   useEffect(() => {
     loadWorkspaceData();
   }, [loadWorkspaceData]);
+
+  useEffect(() => {
+    const AUTO_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+    const AUTO_REFRESH_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
+
+    const syncDayAndAutoRefresh = () => {
+      const now = new Date();
+      setAccessNow((prev) =>
+        prev.getFullYear() === now.getFullYear() &&
+        prev.getMonth() === now.getMonth() &&
+        prev.getDate() === now.getDate()
+          ? prev
+          : now
+      );
+
+      if (document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      if (isRefreshingRef.current) return;
+
+      const elapsedMs = now.getTime() - lastLoadedAtRef.current.getTime();
+      if (elapsedMs < AUTO_REFRESH_INTERVAL_MS) return;
+
+      if (now.getTime() - lastRefreshAttemptRef.current < AUTO_REFRESH_RETRY_COOLDOWN_MS) {
+        return;
+      }
+
+      if (currentOverlayRef.current) return;
+      if (
+        activeTabRef.current === 'escala' &&
+        effectiveViewIsAdminRef.current
+      ) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeTag = activeEl?.tagName;
+      if (
+        activeTag === 'INPUT' ||
+        activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' ||
+        activeEl?.isContentEditable
+      ) {
+        return;
+      }
+
+      lastRefreshAttemptRef.current = now.getTime();
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker
+          .getRegistration()
+          .then((reg) => reg?.update())
+          .catch(() => {});
+      }
+      void loadWorkspaceData({ silent: true });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncDayAndAutoRefresh();
+    };
+    const timer = window.setInterval(syncDayAndAutoRefresh, 60000);
+    window.addEventListener('focus', syncDayAndAutoRefresh);
+    window.addEventListener('online', syncDayAndAutoRefresh);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncDayAndAutoRefresh);
+      window.removeEventListener('online', syncDayAndAutoRefresh);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [loadWorkspaceData]);
+
+  const accessTimestampLabel = useMemo(
+    () => formatAccessTimestamp(lastLoadedAt, accessNow),
+    [lastLoadedAt, accessNow]
+  );
 
   const loadAuditLogs = useCallback(async () => {
     setLogsLoading(true);
@@ -883,6 +1003,44 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   }, [rosterFull, user.email, user.displayName]);
 
   const activeActorLabel = simulatedMember ? simulatedLabel : currentUserLabel;
+
+  const effectiveViewIsAdmin = simulatedMember
+    ? simulatedMember.role === 'admin' || Boolean(simulatedMember.admin)
+    : Boolean(roleInfo?.isAdmin);
+  effectiveViewIsAdminRef.current = effectiveViewIsAdmin;
+
+  const visibleMonths = useMemo(
+    () =>
+      effectiveViewIsAdmin
+        ? months
+        : months.filter((m) => getScheduleDisplayStatus(m).status !== 'open'),
+    [months, effectiveViewIsAdmin]
+  );
+
+  // O seletor no topo oculta competências arquivadas (mantendo do mês anterior até a última)
+  // e, para não-admins, oculta também escalas em status Aberta.
+  const topSelectMonths = useMemo(
+    () => visibleMonths.filter((m) => m.status !== 'archived'),
+    [visibleMonths]
+  );
+
+  useEffect(() => {
+    if (effectiveViewIsAdmin || visibleMonths.length === 0) return;
+    const isSelectedVisible = visibleMonths.some(
+      (m) => m.monthKey === selectedMonthKey
+    );
+    if (isSelectedVisible) return;
+    const now = new Date();
+    const currKey = formatMonthKey(now.getFullYear(), now.getMonth() + 1);
+    const fallback =
+      visibleMonths.find((m) => m.monthKey === currKey) ||
+      [...visibleMonths].reverse().find((m) => m.monthKey <= currKey) ||
+      visibleMonths[visibleMonths.length - 1];
+    if (fallback) {
+      selectedMonthKeyRef.current = fallback.monthKey;
+      setSelectedMonthKey(fallback.monthKey);
+    }
+  }, [effectiveViewIsAdmin, visibleMonths, selectedMonthKey]);
 
   const handleNotificationNavigateTab = useCallback(
     (rawTab: string) => {
@@ -2347,7 +2505,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={loadWorkspaceData}
+              onClick={() => void loadWorkspaceData()}
               className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
             >
               Tentar novamente
@@ -2642,7 +2800,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         <div>
           <div className="px-3 mb-2 flex items-center justify-between">
             <span className="text-[11px] font-semibold text-slate-500">
-              Competências ({months.length})
+              Competências ({topSelectMonths.length})
             </span>
             {viewIsAdmin && (
               <button
@@ -2655,7 +2813,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             )}
           </div>
           <div className="space-y-0.5 max-h-64 overflow-y-auto">
-            {months.map((m) => (
+            {topSelectMonths.map((m) => (
               <button
                 key={m.monthKey}
                 type="button"
@@ -2760,8 +2918,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                         !targetIsAdmin &&
                         (activeTab === 'quantitativo' ||
                           activeTab === 'previa' ||
-                          activeTab === 'logs' ||
-                          activeTab === 'imprimir')
+                          activeTab === 'logs')
                       ) {
                         navigateToTab('inicio');
                       }
@@ -2800,7 +2957,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onNavigateTab={handleNotificationNavigateTab}
             />
             <PWAInstallButton variant="toolbar" />
-            {months.length > 0 &&
+            {(topSelectMonths.length > 0 ||
+              (currentSchedule &&
+                visibleMonths.some(
+                  (m) => m.monthKey === currentSchedule.monthKey
+                ))) &&
               activeTab !== 'previa' &&
               activeTab !== 'sobre' && (
               <select
@@ -2809,7 +2970,19 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 aria-label="Selecionar mês"
                 className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-800"
               >
-                {months.map((m) => (
+                {currentSchedule &&
+                  visibleMonths.some(
+                    (m) => m.monthKey === currentSchedule.monthKey
+                  ) &&
+                  !topSelectMonths.some(
+                    (m) => m.monthKey === currentSchedule.monthKey
+                  ) && (
+                    <option value={currentSchedule.monthKey} hidden>
+                      {MONTH_NAMES_PT[currentSchedule.month - 1]} /{' '}
+                      {currentSchedule.year}
+                    </option>
+                  )}
+                {topSelectMonths.map((m) => (
                   <option key={m.monthKey} value={m.monthKey}>
                     {MONTH_NAMES_PT[m.month - 1]} / {m.year}
                   </option>
@@ -2903,11 +3076,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               userDisplayName={viewDisplayName}
               userLegenda={effectiveUserLegenda}
               userUid={viewUserUid}
-              months={months}
+              months={visibleMonths}
               unavailabilities={unavailabilities}
               permutas={permutas}
               isAdmin={viewIsAdmin}
               settings={settings}
+              accessLabel={accessTimestampLabel}
               onOpenScheduleMonth={(monthKey) =>
                 navigateToTab('escala', monthKey)
               }
@@ -2923,12 +3097,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             <AdminHomeView
               member={currentUserMember}
               userDisplayName={viewDisplayName}
-              isSuperAdmin={viewIsSuperAdmin}
               roster={rosterFull}
               months={months}
               unavailabilities={unavailabilities}
               permutas={permutas}
               settings={settings}
+              accessLabel={accessTimestampLabel}
               onOpenScheduleMonth={(monthKey) =>
                 navigateToTab('escala', monthKey)
               }
@@ -2948,7 +3122,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           ) : activeTab === 'permutas' ? (
             <PermutasView
               key={simulatedMemberId || 'self'}
-              months={months}
+              months={visibleMonths}
               selectedMonthKey={selectedMonthKey}
               roster={rosterFull}
               unavailabilities={unavailabilities}
@@ -3268,10 +3442,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onConfirmSituation={handleConfirmUnavailability}
               onDelete={handleDeleteUnavailability}
             />
-          ) : !currentSchedule ? (
+          ) : !currentSchedule ||
+            (!viewIsAdmin &&
+              getScheduleDisplayStatus(currentSchedule).status === 'open') ? (
             <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-3">
               <p className="text-sm text-slate-600">
-                Nenhuma competência mensal criada ainda.
+                Nenhuma competência mensal disponível ainda.
               </p>
               {viewIsAdmin && (
                 <button

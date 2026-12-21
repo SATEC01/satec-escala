@@ -31,12 +31,12 @@ import { SupervisionCalendarCard } from './SupervisionCalendarCard';
 interface AdminHomeViewProps {
   member: RosterFull | null;
   userDisplayName: string;
-  isSuperAdmin: boolean;
   roster: RosterFull[];
   months: MonthlySchedule[];
   unavailabilities: UnavailabilityRecord[];
   permutas: PermutaRecord[];
   settings: GlobalSettings;
+  accessLabel: string;
   onOpenScheduleMonth: (monthKey: string) => void;
   onOpenPublishMonth: (monthKey: string) => void;
   onOpenUnavailabilities: () => void;
@@ -97,12 +97,12 @@ function countDaysInclusive(startIso: string, endIso: string): number {
 export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
   member,
   userDisplayName,
-  isSuperAdmin,
   roster,
   months,
   unavailabilities,
   permutas,
   settings,
+  accessLabel,
   onOpenScheduleMonth,
   onOpenPublishMonth,
   onOpenUnavailabilities,
@@ -332,12 +332,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
             Olá, {displayName}
           </h2>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {isSuperAdmin ? 'Administrador' : 'Escalante'}
-            {' · '}
-            {activeDutyRoster.length} supervisores ativos na escala
-            {' · '}
-            {months.length}{' '}
-            {months.length === 1 ? 'competência' : 'competências'}
+            Atualizado: {accessLabel}
           </p>
         </div>
 

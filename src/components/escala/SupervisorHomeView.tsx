@@ -40,6 +40,7 @@ interface SupervisorHomeViewProps {
   permutas: PermutaRecord[];
   isAdmin: boolean;
   settings: GlobalSettings;
+  accessLabel: string;
   onOpenScheduleMonth: (monthKey: string) => void;
   onOpenUnavailabilities: () => void;
   onOpenPermutas: () => void;
@@ -133,6 +134,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   permutas,
   isAdmin,
   settings,
+  accessLabel,
   onOpenScheduleMonth,
   onOpenUnavailabilities,
   onOpenPermutas,
@@ -159,14 +161,13 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
     ? `${member.grad} ${member.nomeGuerra}`.trim()
     : userDisplayName || 'Supervisor';
 
-  const { upcomingGroups, pastGroups, nextShift, totalUpcomingCount } =
+  const { upcomingGroups, pastGroups, nextShift } =
     useMemo(() => {
       if (!leg) {
         return {
           upcomingGroups: [] as MonthShiftGroup[],
           pastGroups: [] as MonthShiftGroup[],
           nextShift: null as DutyShiftItem | null,
-          totalUpcomingCount: 0,
         };
       }
 
@@ -177,7 +178,6 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
       const upcoming: MonthShiftGroup[] = [];
       const past: MonthShiftGroup[] = [];
       let firstUpcoming: DutyShiftItem | null = null;
-      let upcomingCount = 0;
 
       for (const m of sortedMonths) {
         const monthUpcoming: DutyShiftItem[] = [];
@@ -205,7 +205,6 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
 
           if (iso >= todayIso) {
             monthUpcoming.push(item);
-            upcomingCount++;
             if (!firstUpcoming) firstUpcoming = item;
           } else {
             monthPast.push(item);
@@ -234,7 +233,6 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         upcomingGroups: upcoming,
         pastGroups: past.reverse(),
         nextShift: firstUpcoming,
-        totalUpcomingCount: upcomingCount,
       };
     }, [leg, months, todayIso]);
 
@@ -454,13 +452,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
           Olá, {displayName}
         </h2>
         <p className="mt-1 text-xs text-slate-500 tabular-nums">
-          {leg ? `Legenda ${leg}` : 'Sem legenda vinculada'}
-          {' · '}
-          {totalUpcomingCount === 0
-            ? 'Nenhum serviço futuro escalado'
-            : totalUpcomingCount === 1
-            ? '1 serviço futuro na escala'
-            : `${totalUpcomingCount} serviços futuros na escala`}
+          Atualizado: {accessLabel}
         </p>
       </div>
 

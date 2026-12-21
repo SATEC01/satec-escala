@@ -267,8 +267,10 @@ export const AboutView: React.FC<AboutViewProps> = ({
               convertida para o <strong>CRTEC</strong>, envia os turnos para as
               agendas do Google Calendar (<strong>Convite</strong> e{' '}
               <strong>Escala</strong>) e marca a competência como{' '}
-              <strong>Publicada</strong>. Meses já encerrados são arquivados
-              automaticamente na virada do mês.
+              <strong>Publicada</strong>. Na virada do mês, escalas anteriores
+              ao mês imediatamente anterior são arquivadas automaticamente e
+              deixam de aparecer nos seletores de mês (mantendo visível a partir
+              do mês anterior).
             </p>
           </div>
         </div>
