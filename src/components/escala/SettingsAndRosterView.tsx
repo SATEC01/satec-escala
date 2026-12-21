@@ -910,7 +910,6 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
         roster={orderedRoster}
         rosterHistory={rosterHistory}
         canManageUsers={canManageUsers}
-        isMasterUser={isMasterUser}
         onCreateHistoryEntry={onCreateHistoryEntry}
         onDeleteHistoryEntry={onDeleteHistoryEntry}
       />

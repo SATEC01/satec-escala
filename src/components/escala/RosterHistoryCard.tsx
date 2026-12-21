@@ -23,7 +23,6 @@ interface RosterHistoryCardProps {
   roster: RosterFull[];
   rosterHistory: RosterHistoryEntry[];
   canManageUsers: boolean;
-  isMasterUser: boolean;
   onCreateHistoryEntry: (payload: {
     memberId: string;
     effectiveDate: string;
@@ -51,7 +50,6 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
   roster,
   rosterHistory,
   canManageUsers,
-  isMasterUser,
   onCreateHistoryEntry,
   onDeleteHistoryEntry,
 }) => {
@@ -83,6 +81,7 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
 
   // Filter state
   const [filterMemberId, setFilterMemberId] = useState<string>('');
+  const [onlyScheduled, setOnlyScheduled] = useState<boolean>(false);
   const [showBaselines, setShowBaselines] = useState<boolean>(false);
 
   const memberById = useMemo(() => {
@@ -233,7 +232,9 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
   };
 
   const handleDelete = async (entry: RosterHistoryEntry) => {
-    if (!canManageUsers) return;
+    if (!canManageUsers || entry.isBaseline || entry.effectiveDate <= todayIso) {
+      return;
+    }
     setDeletingId(entry.id);
     setFormMsg(null);
     try {
@@ -244,7 +245,7 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
         text:
           err instanceof Error
             ? err.message
-            : 'Não foi possível remover o registro do histórico.',
+            : 'Não foi possível cancelar a alteração agendada.',
       });
     } finally {
       setDeletingId(null);
@@ -254,16 +255,26 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
   const filteredHistory = useMemo(() => {
     return [...rosterHistory]
       .filter((entry) => {
+        if (onlyScheduled && (entry.isBaseline || entry.effectiveDate <= todayIso)) {
+          return false;
+        }
         if (!showBaselines && entry.isBaseline) return false;
         if (filterMemberId && entry.memberId !== filterMemberId) return false;
         return true;
       })
       .sort((a, b) => {
-        const dCmp = b.effectiveDate.localeCompare(a.effectiveDate);
+        const dCmp = a.effectiveDate.localeCompare(b.effectiveDate);
         if (dCmp !== 0) return dCmp;
-        return b.id.localeCompare(a.id);
+        return a.id.localeCompare(b.id);
       });
-  }, [rosterHistory, showBaselines, filterMemberId]);
+  }, [rosterHistory, onlyScheduled, showBaselines, filterMemberId, todayIso]);
+
+  const scheduledCount = useMemo(
+    () =>
+      rosterHistory.filter((h) => !h.isBaseline && h.effectiveDate > todayIso)
+        .length,
+    [rosterHistory, todayIso]
+  );
 
   const baselineCount = useMemo(
     () => rosterHistory.filter((h) => h.isBaseline).length,
@@ -479,12 +490,24 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
               <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={showBaselines}
-                  onChange={(e) => setShowBaselines(e.target.checked)}
+                  checked={onlyScheduled}
+                  onChange={(e) => setOnlyScheduled(e.target.checked)}
                   className="rounded border-slate-300 text-teal-700"
                 />
-                <span>Mostrar carga inicial ({baselineCount})</span>
+                <span>Somente agendadas ({scheduledCount})</span>
               </label>
+
+              {!onlyScheduled && (
+                <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showBaselines}
+                    onChange={(e) => setShowBaselines(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-700"
+                  />
+                  <span>Mostrar carga inicial ({baselineCount})</span>
+                </label>
+              )}
             </div>
           </div>
 
@@ -544,12 +567,12 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
                         </td>
                         {canManageUsers && (
                           <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                            {(!entry.isBaseline || isMasterUser) && (
+                            {isFuture && !entry.isBaseline ? (
                               <button
                                 type="button"
                                 disabled={deletingId === entry.id}
                                 onClick={() => void handleDelete(entry)}
-                                title="Remover registro do histórico"
+                                title="Cancelar alteração agendada"
                                 className="inline-flex items-center gap-1 px-2 py-1 text-red-600 hover:bg-red-50 rounded cursor-pointer disabled:opacity-50"
                               >
                                 {deletingId === entry.id ? (
@@ -558,6 +581,10 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
                                   <Trash2 className="w-3.5 h-3.5" />
                                 )}
                               </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                {entry.isBaseline ? 'Base' : 'Executada'}
+                              </span>
                             )}
                           </td>
                         )}
