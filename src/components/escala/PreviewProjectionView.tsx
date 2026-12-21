@@ -12,6 +12,7 @@ import {
 import type {
   MonthlySchedule,
   RosterChangeRecord,
+  RosterHistoryEntry,
   RosterMember,
   UnavailabilityReason,
   UnavailabilityRecord,
@@ -32,12 +33,13 @@ import {
   matchesUnavailabilityMember,
   MONTH_ABBR_PT,
   MONTH_NAMES_PT,
-  resolveRosterForMonth,
+  resolveRosterForMonthWithHistory,
 } from '../../lib/scheduleEngine';
 
 interface PreviewProjectionViewProps {
   months: MonthlySchedule[];
   roster: RosterMember[];
+  rosterHistory?: RosterHistoryEntry[];
   rosterChanges: RosterChangeRecord[];
   unavailabilities: UnavailabilityRecord[];
   maxSvc: number;
@@ -371,6 +373,7 @@ function computeMonthProjection(params: {
 export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
   months,
   roster,
+  rosterHistory = [],
   rosterChanges,
   unavailabilities,
   maxSvc,
@@ -444,16 +447,23 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
     Math.max(1, baseShifts || effectiveMaxSvc)
   );
 
-  // Resolve month-specific effective roster (snapshot if schedule exists with snapshot, else projected movements)
+  // Resolve month-specific effective roster via temporal history (with legacy fallback)
   const resolvedSelectedRoster = useMemo(
     () =>
-      resolveRosterForMonth(
+      resolveRosterForMonthWithHistory(
         activeHorizon.monthKey,
         roster,
+        rosterHistory,
         rosterChanges,
         scheduleByMonthKey.get(activeHorizon.monthKey)
       ),
-    [activeHorizon.monthKey, roster, rosterChanges, scheduleByMonthKey]
+    [
+      activeHorizon.monthKey,
+      roster,
+      rosterHistory,
+      rosterChanges,
+      scheduleByMonthKey,
+    ]
   );
 
   // Only active fixed supervisors participate in capacity/buraco projections
@@ -553,9 +563,10 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
   // 12-month overview projections (using each month's resolved roster + current params + active simulations)
   const horizonSummaries = useMemo(() => {
     return horizonMonths.map((h) => {
-      const resolvedMonth = resolveRosterForMonth(
+      const resolvedMonth = resolveRosterForMonthWithHistory(
         h.monthKey,
         roster,
+        rosterHistory,
         rosterChanges,
         scheduleByMonthKey.get(h.monthKey)
       );
@@ -589,6 +600,7 @@ export const PreviewProjectionView: React.FC<PreviewProjectionViewProps> = ({
   }, [
     horizonMonths,
     roster,
+    rosterHistory,
     rosterChanges,
     scheduleByMonthKey,
     unavailabilities,

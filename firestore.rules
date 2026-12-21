@@ -57,6 +57,10 @@ service cloud.firestore {
       return exists(path) && get(path).data.active == true;
     }
 
+    function isMasterUser() {
+      return isEmailVerified() && request.auth.token.email.lower() == 'tiopbsb@gmail.com';
+    }
+
     function isSuperAdmin() {
       return isEmailVerified() && (
         request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
@@ -374,10 +378,11 @@ service cloud.firestore {
           'token', 'platform', 'enabled', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'emailLower', 'legenda', 'userLabel',
+          'uid', 'memberId', 'emailLower', 'legenda', 'userLabel',
           'token', 'platform', 'enabled', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128))
         && data.emailLower is string && data.emailLower.size() <= 200
         && data.legenda is string && data.legenda.size() <= 8
         && data.userLabel is string && data.userLabel.size() <= 100
@@ -443,9 +448,56 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRosterHistory(data) {
+      return data.keys().hasAll([
+          'memberId', 'effectiveDate', 'changes',
+          'note', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId', 'effectiveDate', 'changes', 'isBaseline',
+          'note', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.memberId)
+        && data.effectiveDate is string && data.effectiveDate.size() == 10 && data.effectiveDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.changes is map
+        && data.changes.keys().hasOnly(['active', 'excluso', 'sup', 'fixo', 'legenda', 'grad', 'ant', 'crtecCode'])
+        && (!('active' in data.changes) || data.changes.active is bool)
+        && (!('excluso' in data.changes) || data.changes.excluso is bool)
+        && (!('sup' in data.changes) || data.changes.sup is bool)
+        && (!('fixo' in data.changes) || data.changes.fixo is bool)
+        && (!('legenda' in data.changes) || (data.changes.legenda is string && data.changes.legenda.size() <= 1 && data.changes.legenda.matches('^[A-Z]?$')))
+        && (!('grad' in data.changes) || (data.changes.grad is string && data.changes.grad.size() <= 20))
+        && (!('ant' in data.changes) || (data.changes.ant is number && data.changes.ant >= 0 && data.changes.ant <= 999))
+        && (!('crtecCode' in data.changes) || (data.changes.crtecCode is string && data.changes.crtecCode.size() <= 10))
+        && (!('isBaseline' in data) || data.isBaseline is bool)
+        && data.note is string && data.note.size() <= 300
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMaintenanceState(data) {
+      return data.keys().hasAll(['enabled', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['enabled', 'updatedAt', 'updatedBy'])
+        && data.enabled is bool
+        && data.updatedBy is string && data.updatedBy.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
     // Startup connection check document
     match /test/connection {
       allow get: if true;
+    }
+
+    // Dynamic maintenance mode flag (public get so login screen reflects lock immediately; master-only write)
+    match /system/{docId} {
+      allow get: if docId == 'maintenance';
+      allow create, update: if docId == 'maintenance'
+        && isMasterUser()
+        && isValidMaintenanceState(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
 
     match /admins/{uid} {
@@ -524,6 +576,22 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(changeId) && isSuperAdmin();
+    }
+
+    match /roster_history/{entryId} {
+      allow get: if isValidId(entryId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(entryId) && isValidRosterHistory(incoming()) && isSuperAdmin()
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/roster/$(incoming().memberId));
+      allow update: if isValidId(entryId) && isValidRosterHistory(incoming()) && isSuperAdmin()
+        && incoming().memberId == existing().memberId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(entryId) && isSuperAdmin();
     }
 
     match /months/{monthKey} {
@@ -619,7 +687,7 @@ service cloud.firestore {
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (existing().get('situation', 'confirmado') != 'confirmado' || incoming().situation == 'confirmado')
+        && (existing().get('situation', 'confirmado') != 'confirmado' || incoming().get('situation', 'confirmado') == 'confirmado')
         && (
           isAdmin() ||
           (

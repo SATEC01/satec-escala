@@ -82,58 +82,151 @@ function formatBrFull(isoDate) {
   return `${d}/${m}/${y}`;
 }
 
-async function loadActiveTokensByLegenda(db) {
-  const [tokensSnap, teamSnap, rosterSnap, rosterPrivSnap] = await Promise.all([
-    db.collection('push_tokens').where('enabled', '==', true).get(),
-    db.collection('team_members').get(),
-    db.collection('roster').get(),
-    db.collection('roster_private').get(),
-  ]);
+function getEntrySortMillis(entry) {
+  const ts = entry.createdAt;
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts._seconds === 'number') return ts._seconds * 1000;
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  return 0;
+}
 
-  const emailToLegenda = new Map();
+function groupHistoryByMember(historySnap) {
+  const map = new Map();
+  if (!historySnap || !Array.isArray(historySnap.docs)) return map;
+  for (const d of historySnap.docs) {
+    const data = d.data() || {};
+    const memberId = String(data.memberId || '').trim();
+    const effectiveDate = String(data.effectiveDate || '').trim();
+    if (!memberId || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) continue;
+    if (!map.has(memberId)) map.set(memberId, []);
+    map.get(memberId).push({
+      id: d.id,
+      memberId,
+      effectiveDate,
+      isBaseline: Boolean(data.isBaseline),
+      changes: data.changes && typeof data.changes === 'object' ? data.changes : {},
+      createdAt: data.createdAt || null,
+    });
+  }
+  for (const list of map.values()) {
+    list.sort((a, b) => {
+      if (a.effectiveDate !== b.effectiveDate) {
+        return a.effectiveDate.localeCompare(b.effectiveDate);
+      }
+      if (Boolean(a.isBaseline) !== Boolean(b.isBaseline)) {
+        return a.isBaseline ? -1 : 1;
+      }
+      const diff = getEntrySortMillis(a) - getEntrySortMillis(b);
+      if (diff !== 0) return diff;
+      return a.id.localeCompare(b.id);
+    });
+  }
+  return map;
+}
 
-  for (const d of teamSnap.docs) {
-    const data = d.data();
-    const emailLower = String(data.emailLower || d.id)
-      .trim()
-      .toLowerCase();
-    const leg = String(data.legenda || '')
-      .trim()
-      .toUpperCase();
-    if (emailLower && leg) {
-      emailToLegenda.set(emailLower, leg);
+function resolveMemberLegendaAtDate(
+  memberId,
+  dateIso,
+  rosterLegById,
+  historyByMember
+) {
+  const baseLeg = (rosterLegById.get(memberId) || '').trim().toUpperCase();
+  const entries = historyByMember.get(memberId);
+  if (!entries || entries.length === 0) return baseLeg;
+
+  let resolved = baseLeg;
+  for (const entry of entries) {
+    if (entry.effectiveDate > dateIso) break;
+    if (entry.changes && typeof entry.changes.legenda === 'string') {
+      resolved = entry.changes.legenda.trim().toUpperCase();
     }
   }
+  return resolved;
+}
+
+async function loadActiveTokensByLegenda(db, todayIso) {
+  const [tokensSnap, teamSnap, rosterSnap, rosterPrivSnap, historySnap] =
+    await Promise.all([
+      db.collection('push_tokens').where('enabled', '==', true).get(),
+      db.collection('team_members').get(),
+      db.collection('roster').get(),
+      db.collection('roster_private').get(),
+      db
+        .collection('roster_history')
+        .get()
+        .catch(() => ({ docs: [] })),
+    ]);
+
+  const historyByMember = groupHistoryByMember(historySnap);
+  const emailToLegenda = new Map();
+  const emailToMemberId = new Map();
 
   const rosterLegById = new Map();
   for (const d of rosterSnap.docs) {
     const leg = String(d.data().legenda || '')
       .trim()
       .toUpperCase();
-    if (leg) rosterLegById.set(d.id, leg);
+    rosterLegById.set(d.id, leg);
   }
+
   for (const d of rosterPrivSnap.docs) {
+    const data = d.data() || {};
     const emailLower = String(data.emailLower || data.email || '')
       .trim()
       .toLowerCase();
-    const leg = rosterLegById.get(d.id);
+    if (emailLower) {
+      emailToMemberId.set(emailLower, d.id);
+      const legAtToday = resolveMemberLegendaAtDate(
+        d.id,
+        todayIso,
+        rosterLegById,
+        historyByMember
+      );
+      if (legAtToday) {
+        emailToLegenda.set(emailLower, legAtToday);
+      }
+    }
+  }
+
+  for (const d of teamSnap.docs) {
+    const data = d.data() || {};
+    const emailLower = String(data.emailLower || d.id)
+      .trim()
+      .toLowerCase();
+    const leg = String(data.legenda || '')
+      .trim()
+      .toUpperCase();
     if (emailLower && leg && !emailToLegenda.has(emailLower)) {
       emailToLegenda.set(emailLower, leg);
     }
   }
 
   const tokensByLegenda = new Map();
+  const tokensByMemberId = new Map();
   const allTokens = [];
 
   for (const d of tokensSnap.docs) {
-    const data = d.data();
+    const data = d.data() || {};
     const token = String(data.token || '').trim();
     if (!token) continue;
 
     const emailLower = String(data.emailLower || '')
       .trim()
       .toLowerCase();
+    const resolvedMemberId =
+      String(data.memberId || '').trim() ||
+      emailToMemberId.get(emailLower) ||
+      '';
     const resolvedLegenda =
+      (resolvedMemberId
+        ? resolveMemberLegendaAtDate(
+            resolvedMemberId,
+            todayIso,
+            rosterLegById,
+            historyByMember
+          )
+        : '') ||
       emailToLegenda.get(emailLower) ||
       String(data.legenda || '')
         .trim()
@@ -144,9 +237,17 @@ async function loadActiveTokensByLegenda(db) {
       token,
       uid: String(data.uid || ''),
       emailLower,
+      memberId: resolvedMemberId,
       legenda: resolvedLegenda,
     };
     allTokens.push(tokenEntry);
+
+    if (resolvedMemberId) {
+      if (!tokensByMemberId.has(resolvedMemberId)) {
+        tokensByMemberId.set(resolvedMemberId, []);
+      }
+      tokensByMemberId.get(resolvedMemberId).push(tokenEntry);
+    }
 
     if (resolvedLegenda) {
       if (!tokensByLegenda.has(resolvedLegenda)) {
@@ -156,7 +257,7 @@ async function loadActiveTokensByLegenda(db) {
     }
   }
 
-  return { tokensByLegenda, allTokens };
+  return { tokensByLegenda, tokensByMemberId, allTokens };
 }
 
 async function sendToTokens({
@@ -246,11 +347,28 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
   const tomorrowMonthKey = tomorrowIso.slice(0, 7);
   const tomorrowDay = Number(tomorrowIso.slice(8, 10));
 
-  const [settingsSnap, monthSnap, unavailSnap] = await Promise.all([
-    db.collection('settings').doc('global').get(),
-    db.collection('months').doc(tomorrowMonthKey).get(),
-    db.collection('unavailabilities').get(),
-  ]);
+  const [settingsSnap, monthSnap, unavailSnap, rosterSnap, historySnap] =
+    await Promise.all([
+      db.collection('settings').doc('global').get(),
+      db.collection('months').doc(tomorrowMonthKey).get(),
+      db.collection('unavailabilities').get(),
+      db.collection('roster').get(),
+      db
+        .collection('roster_history')
+        .get()
+        .catch(() => ({ docs: [] })),
+    ]);
+
+  const historyByMember = groupHistoryByMember(historySnap);
+  const rosterLegById = new Map();
+  for (const d of rosterSnap.docs) {
+    rosterLegById.set(
+      d.id,
+      String(d.data()?.legenda || '')
+        .trim()
+        .toUpperCase()
+    );
+  }
 
   const turnoInicio =
     (settingsSnap.exists &&
@@ -271,30 +389,66 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
         (row) => Number(row?.day) === tomorrowDay
       );
       if (tomorrowRow) {
-        const scheduledLegendas = Array.from(
-          new Set(
-            [tomorrowRow.turno1, tomorrowRow.turno2]
-              .map((v) => String(v || '').trim().toUpperCase())
-              .filter(Boolean)
-          )
-        );
+        const rawSlots = [
+          {
+            memberId: String(tomorrowRow.turno1MemberId || '').trim(),
+            leg: String(tomorrowRow.turno1 || '').trim().toUpperCase(),
+          },
+          {
+            memberId: String(tomorrowRow.turno2MemberId || '').trim(),
+            leg: String(tomorrowRow.turno2 || '').trim().toUpperCase(),
+          },
+        ];
+
+        const dedupedTargets = new Map();
+        for (const slot of rawSlots) {
+          const resolvedLeg =
+            (slot.memberId
+              ? resolveMemberLegendaAtDate(
+                  slot.memberId,
+                  todayIso,
+                  rosterLegById,
+                  historyByMember
+                ) ||
+                resolveMemberLegendaAtDate(
+                  slot.memberId,
+                  tomorrowIso,
+                  rosterLegById,
+                  historyByMember
+                )
+              : '') || slot.leg;
+          if (!slot.memberId && !resolvedLeg) continue;
+          const key = slot.memberId ? `id:${slot.memberId}` : `leg:${resolvedLeg}`;
+          if (!dedupedTargets.has(key)) {
+            dedupedTargets.set(key, {
+              memberId: slot.memberId,
+              leg: resolvedLeg,
+            });
+          }
+        }
+
+        const targetsList = Array.from(dedupedTargets.values());
         console.log(
           `Check diário (${todayIso}): serviço de amanhã (${tomorrowIso}) -> [${
-            scheduledLegendas.join(', ') || 'nenhum'
+            targetsList
+              .map((t) => (t.memberId ? `${t.leg || '?'}#${t.memberId}` : t.leg))
+              .join(', ') || 'nenhum'
           }].`
         );
-        for (const leg of scheduledLegendas) {
+        for (const target of targetsList) {
+          const suffix = target.memberId || target.leg;
           candidates.push({
-            id: `duty_${tomorrowIso}_${leg}`,
+            id: `duty_${tomorrowIso}_${suffix}`,
             type: 'duty_tomorrow',
-            targetLegendas: [leg],
+            targetLegendas: target.leg ? [target.leg] : [],
+            targetMemberIds: target.memberId ? [target.memberId] : [],
             title: 'Serviço amanhã — Escala TIOP',
             body: `Não esqueça que amanhã (${formatBrShort(
               tomorrowIso
             )}) você está de serviço na SUP (início às ${turnoInicio}).`,
             url: '/?tab=inicio',
             tab: 'inicio',
-            tag: `duty-${tomorrowIso}-${leg}`,
+            tag: `duty-${tomorrowIso}-${suffix}`,
           });
         }
       }
@@ -318,10 +472,20 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
     const daysUntilStart = diffDaysIso(startDate, todayIso);
     if (daysUntilStart < 1 || daysUntilStart > 60) continue;
 
-    const leg = String(data.legenda || '')
-      .trim()
-      .toUpperCase();
-    if (!leg) continue;
+    const memberId = String(data.memberId || '').trim();
+    const leg =
+      (memberId
+        ? resolveMemberLegendaAtDate(
+            memberId,
+            todayIso,
+            rosterLegById,
+            historyByMember
+          )
+        : '') ||
+      String(data.legenda || '')
+        .trim()
+        .toUpperCase();
+    if (!memberId && !leg) continue;
 
     const reason = String(data.reason || 'Indisponibilidade').trim();
     const periodText =
@@ -334,7 +498,8 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
     candidates.push({
       id: `unavail_60d_${d.id}`,
       type: 'unavailability_60d',
-      targetLegendas: [leg],
+      targetLegendas: leg ? [leg] : [],
+      targetMemberIds: memberId ? [memberId] : [],
       title: 'Indisponibilidade sem confirmação — Escala TIOP',
       body: `Você ainda não confirmou uma indisponibilidade prevista (${reason}, ${periodText} — inicia ${daysLabel}).`,
       url: '/?tab=indisponibilidades',
@@ -364,6 +529,9 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
     await db.collection('notifications_queue').doc(item.id).set({
       type: item.type,
       targetLegendas: item.targetLegendas,
+      ...(item.targetMemberIds && item.targetMemberIds.length > 0
+        ? { targetMemberIds: item.targetMemberIds }
+        : {}),
       title: item.title,
       body: item.body,
       url: item.url,
@@ -489,7 +657,10 @@ async function main() {
 
   // 1. Modo de teste direto para uma legenda específica (disparado manualmente no Actions)
   if (TEST_LEGENDA) {
-    const { tokensByLegenda, allTokens } = await loadActiveTokensByLegenda(db);
+    const { tokensByLegenda, allTokens } = await loadActiveTokensByLegenda(
+      db,
+      todayIso
+    );
     console.log(
       `Dispositivos ativos: ${allTokens.length} (${tokensByLegenda.size} supervisor(es) com legenda).`
     );
@@ -556,7 +727,8 @@ async function main() {
   }
 
   // Só carrega push_tokens e cadastro quando realmente há notificações pendentes
-  const { tokensByLegenda, allTokens } = await loadActiveTokensByLegenda(db);
+  const { tokensByLegenda, tokensByMemberId, allTokens } =
+    await loadActiveTokensByLegenda(db, todayIso);
   console.log(
     `Processando ${pendingItems.length} notificação(ões) pendente(s) | Dispositivos ativos: ${allTokens.length}.`
   );
@@ -570,6 +742,11 @@ async function main() {
     const targetLegendas = Array.isArray(item.targetLegendas)
       ? item.targetLegendas
           .map((l) => String(l || '').trim().toUpperCase())
+          .filter(Boolean)
+      : [];
+    const targetMemberIds = Array.isArray(item.targetMemberIds)
+      ? item.targetMemberIds
+          .map((id) => String(id || '').trim())
           .filter(Boolean)
       : [];
 
@@ -592,17 +769,29 @@ async function main() {
       }
     }
 
-    // Resolve dispositivos destinatários (suporta legenda(s) específica(s) ou '*' para todos)
+    // Resolve dispositivos destinatários (suporta '*', memberId prioritário, ou legenda)
     let recipientTokens = [];
     if (targetLegendas.includes('*')) {
       recipientTokens = allTokens;
     } else {
       const seenTokenIds = new Set();
-      for (const leg of targetLegendas) {
-        for (const tok of tokensByLegenda.get(leg) || []) {
-          if (!seenTokenIds.has(tok.id)) {
-            seenTokenIds.add(tok.id);
-            recipientTokens.push(tok);
+      if (targetMemberIds.length > 0) {
+        for (const memberId of targetMemberIds) {
+          for (const tok of tokensByMemberId.get(memberId) || []) {
+            if (!seenTokenIds.has(tok.id)) {
+              seenTokenIds.add(tok.id);
+              recipientTokens.push(tok);
+            }
+          }
+        }
+      }
+      if (recipientTokens.length === 0) {
+        for (const leg of targetLegendas) {
+          for (const tok of tokensByLegenda.get(leg) || []) {
+            if (!seenTokenIds.has(tok.id)) {
+              seenTokenIds.add(tok.id);
+              recipientTokens.push(tok);
+            }
           }
         }
       }
@@ -617,7 +806,11 @@ async function main() {
       url,
       tab,
       tag,
-      logLabel: `${item.id} -> [${targetLegendas.join(',')}]`,
+      logLabel: `${item.id} -> [${
+        targetMemberIds.length > 0
+          ? targetMemberIds.join(',')
+          : targetLegendas.join(',')
+      }]`,
     });
 
     totalPushDelivered += res.sent;

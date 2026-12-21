@@ -9,6 +9,7 @@ import type {
   RosterChangePatch,
   RosterChangeRecord,
   RosterFull,
+  RosterHistoryEntry,
   RosterMember,
   Service24hConfig,
   UnavailabilityReason,
@@ -953,6 +954,410 @@ export function areRostersStructurallyEqual(
     }
   }
   return true;
+}
+
+export const LEGENDA_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getMonthStartIsoDate(monthKey: string): string {
+  return `${monthKey}-01`;
+}
+
+export function getMonthEndIsoDate(monthKey: string): string {
+  const [yStr, mStr] = monthKey.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  if (!year || !month) return `${monthKey}-28`;
+  const lastDay = getDaysInMonth(year, month);
+  return formatIsoDate(year, month, lastDay);
+}
+
+function compareHistoryEntries(
+  a: RosterHistoryEntry,
+  b: RosterHistoryEntry
+): number {
+  const dCmp = a.effectiveDate.localeCompare(b.effectiveDate);
+  if (dCmp !== 0) return dCmp;
+  const aBase = a.isBaseline ? 0 : 1;
+  const bBase = b.isBaseline ? 0 : 1;
+  if (aBase !== bBase) return aBase - bBase;
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Resolve os atributos de um militar em uma data exata (YYYY-MM-DD)
+ * aplicando cronologicamente os registros de `roster_history`.
+ */
+export function resolveMemberAtDate<T extends RosterMember>(
+  member: T,
+  isoDate: string,
+  history: RosterHistoryEntry[]
+): T {
+  const memberEntries = history
+    .filter((e) => e.memberId === member.id)
+    .sort(compareHistoryEntries);
+
+  if (memberEntries.length === 0) {
+    return { ...member };
+  }
+
+  const applicable = memberEntries.filter((e) => e.effectiveDate <= isoDate);
+  const toApply =
+    applicable.length > 0 ? applicable : [memberEntries[0]];
+
+  let current: T = { ...member };
+  for (const entry of toApply) {
+    current = applyPatchToRosterMember(current, entry.changes);
+  }
+  return current;
+}
+
+/**
+ * Resolve todo o efetivo em uma data exata (YYYY-MM-DD).
+ */
+export function resolveRosterAtDate<T extends RosterMember>(
+  isoDate: string,
+  baseRoster: T[],
+  history: RosterHistoryEntry[]
+): T[] {
+  if (history.length === 0) {
+    return [...baseRoster].sort((a, b) => a.ant - b.ant);
+  }
+  return baseRoster
+    .map((m) => resolveMemberAtDate(m, isoDate, history))
+    .sort((a, b) => a.ant - b.ant);
+}
+
+/**
+ * Resolve o efetivo para uma competência mensal (YYYY-MM).
+ * Prioriza `roster_history` (por data exata). Se ainda não houver histórico
+ * populado, faz fallback transparente para `rosterSnapshot` / `roster_changes`.
+ */
+export function resolveRosterForMonthWithHistory<T extends RosterMember>(
+  monthKey: string,
+  baseRoster: T[],
+  history: RosterHistoryEntry[],
+  legacyChanges: RosterChangeRecord[] = [],
+  schedule?: MonthlySchedule | null
+): {
+  roster: T[];
+  appliedChanges: RosterChangeRecord[];
+  source: 'history' | 'snapshot' | 'projected';
+} {
+  if (history.length > 0) {
+    const startIso = getMonthStartIsoDate(monthKey);
+    const endIso = getMonthEndIsoDate(monthKey);
+    const resolvedAtEnd = resolveRosterAtDate(endIso, baseRoster, history);
+    const resolvedAtStartMap = new Map(
+      resolveRosterAtDate(startIso, baseRoster, history).map((m) => [m.id, m])
+    );
+
+    const scheduledMemberIds = new Set<string>();
+    if (schedule) {
+      for (const row of schedule.days || []) {
+        if (row.turno1MemberId) scheduledMemberIds.add(row.turno1MemberId);
+        if (row.turno2MemberId) scheduledMemberIds.add(row.turno2MemberId);
+      }
+      for (const q of schedule.quotas || []) {
+        if (q.memberId) scheduledMemberIds.add(q.memberId);
+      }
+    }
+
+    // Se o militar estava ativo no início do mês (ou tem serviço/cota no mês)
+    // e saiu no meio do mês, mantém os dados do início do mês na legenda/resumo.
+    const merged = resolvedAtEnd.map((endMember) => {
+      if (isRosterMemberActive(endMember)) return endMember;
+      const startMember = resolvedAtStartMap.get(endMember.id);
+      if (
+        startMember &&
+        (isRosterMemberActive(startMember) ||
+          scheduledMemberIds.has(endMember.id))
+      ) {
+        return startMember;
+      }
+      return endMember;
+    });
+
+    merged.sort((a, b) => a.ant - b.ant);
+    return {
+      roster: merged,
+      appliedChanges: [],
+      source: 'history',
+    };
+  }
+
+  if (schedule?.rosterSnapshot && schedule.rosterSnapshot.length > 0) {
+    const baseMap = new Map(baseRoster.map((m) => [m.id, m]));
+    const snapRoster = schedule.rosterSnapshot.map((s) => {
+      const base = baseMap.get(s.id);
+      return (base ? { ...base, ...s } : { ...s }) as T;
+    });
+    snapRoster.sort((a, b) => a.ant - b.ant);
+    return {
+      roster: snapRoster,
+      appliedChanges: [],
+      source: 'snapshot',
+    };
+  }
+
+  const projected = projectRosterForMonth(monthKey, baseRoster, legacyChanges);
+  return {
+    ...projected,
+    source: 'projected',
+  };
+}
+
+/**
+ * Localiza o `memberId` que detém determinada `legenda` em uma data específica.
+ */
+export function findMemberIdByLegendaAtDate(
+  legenda: string,
+  isoDate: string,
+  baseRoster: RosterMember[],
+  history: RosterHistoryEntry[],
+  fallbackRoster?: RosterMember[]
+): string {
+  const leg = legenda.trim().toUpperCase();
+  if (!leg) return '';
+  const candidates =
+    history.length > 0
+      ? resolveRosterAtDate(isoDate, baseRoster, history)
+      : fallbackRoster && fallbackRoster.length > 0
+      ? fallbackRoster
+      : baseRoster;
+
+  const activeSup = candidates.find(
+    (m) =>
+      isRosterMemberActive(m) &&
+      m.sup !== false &&
+      m.legenda.trim().toUpperCase() === leg
+  );
+  if (activeSup) return activeSup.id;
+
+  const activeAny = candidates.find(
+    (m) => isRosterMemberActive(m) && m.legenda.trim().toUpperCase() === leg
+  );
+  if (activeAny) return activeAny.id;
+
+  const anyMatch = candidates.find(
+    (m) => m.legenda.trim().toUpperCase() === leg
+  );
+  return anyMatch?.id || '';
+}
+
+/**
+ * Resolve a legenda de um militar (`memberId`) em uma data específica.
+ */
+export function resolveLegendaByMemberIdAtDate(
+  memberId: string,
+  isoDate: string,
+  baseRoster: RosterMember[],
+  history: RosterHistoryEntry[]
+): string {
+  if (!memberId) return '';
+  const base = baseRoster.find((m) => m.id === memberId);
+  if (!base) return '';
+  return resolveMemberAtDate(base, isoDate, history).legenda
+    .trim()
+    .toUpperCase();
+}
+
+/**
+ * Hidrata uma escala mensal resolvendo a legenda de cada turno/cota a partir
+ * do `memberId` salvo + `roster_history` na data exata daquele dia.
+ */
+export function hydrateScheduleWithHistory(
+  schedule: MonthlySchedule,
+  baseRoster: RosterMember[],
+  history: RosterHistoryEntry[]
+): MonthlySchedule {
+  if (history.length === 0) return schedule;
+
+  const hydrateRows = (rows: DayScheduleRow[]): DayScheduleRow[] =>
+    rows.map((row) => {
+      const isoDate = formatIsoDate(schedule.year, schedule.month, row.day);
+      const t1 = row.turno1MemberId
+        ? resolveLegendaByMemberIdAtDate(
+            row.turno1MemberId,
+            isoDate,
+            baseRoster,
+            history
+          ) || row.turno1
+        : row.turno1;
+      const t2 = row.turno2MemberId
+        ? resolveLegendaByMemberIdAtDate(
+            row.turno2MemberId,
+            isoDate,
+            baseRoster,
+            history
+          ) || row.turno2
+        : row.turno2;
+      if (t1 === row.turno1 && t2 === row.turno2) return row;
+      return { ...row, turno1: t1, turno2: t2 };
+    });
+
+  const endIso = getMonthEndIsoDate(schedule.monthKey);
+  const hydratedQuotas = (schedule.quotas || []).map((q) => {
+    if (!q.memberId) return q;
+    const leg =
+      resolveLegendaByMemberIdAtDate(q.memberId, endIso, baseRoster, history) ||
+      q.legenda;
+    return leg === q.legenda ? q : { ...q, legenda: leg };
+  });
+
+  return {
+    ...schedule,
+    days: hydrateRows(schedule.days || []),
+    originalDays: hydrateRows(schedule.originalDays || []),
+    quotas: hydratedQuotas,
+  };
+}
+
+/**
+ * Antes de persistir uma escala mensal, anexa `turno1MemberId`, `turno2MemberId`
+ * e `quotas[].memberId` com base na data exata de cada dia. Quando o histórico
+ * temporal já está ativo, remove o `rosterSnapshot` legado.
+ */
+export function attachMemberIdsToSchedule(
+  schedule: MonthlySchedule,
+  baseRoster: RosterMember[],
+  history: RosterHistoryEntry[],
+  fallbackMonthRoster?: RosterMember[]
+): MonthlySchedule {
+  const enrichRows = (rows: DayScheduleRow[]): DayScheduleRow[] =>
+    rows.map((row) => {
+      const isoDate = formatIsoDate(schedule.year, schedule.month, row.day);
+      const t1 = row.turno1.trim().toUpperCase();
+      const t2 = row.turno2.trim().toUpperCase();
+      const t1Id = t1
+        ? findMemberIdByLegendaAtDate(
+            t1,
+            isoDate,
+            baseRoster,
+            history,
+            fallbackMonthRoster
+          )
+        : '';
+      const t2Id = t2
+        ? findMemberIdByLegendaAtDate(
+            t2,
+            isoDate,
+            baseRoster,
+            history,
+            fallbackMonthRoster
+          )
+        : '';
+      return {
+        ...row,
+        turno1: t1,
+        turno2: t2,
+        ...(t1Id ? { turno1MemberId: t1Id } : { turno1MemberId: '' }),
+        ...(t2Id ? { turno2MemberId: t2Id } : { turno2MemberId: '' }),
+      };
+    });
+
+  const endIso = getMonthEndIsoDate(schedule.monthKey);
+  const enrichedQuotas = (schedule.quotas || []).map((q) => {
+    const leg = q.legenda.trim().toUpperCase();
+    const resolvedId = leg
+      ? findMemberIdByLegendaAtDate(
+          leg,
+          endIso,
+          baseRoster,
+          history,
+          fallbackMonthRoster
+        ) || q.memberId || ''
+      : q.memberId || '';
+    return {
+      ...q,
+      legenda: leg,
+      ...(resolvedId ? { memberId: resolvedId } : {}),
+    };
+  });
+
+  const next: MonthlySchedule = {
+    ...schedule,
+    days: enrichRows(schedule.days || []),
+    originalDays: enrichRows(schedule.originalDays || []),
+    quotas: enrichedQuotas,
+  };
+
+  if (history.length > 0) {
+    delete next.rosterSnapshot;
+  }
+
+  return next;
+}
+
+/**
+ * Calcula quais letras de A a Z estão disponíveis em `isoDate` para `targetMemberId`,
+ * excluindo letras ocupadas por outros usuários ativos naquela data.
+ */
+export function getAvailableLegendasAtDate(
+  isoDate: string,
+  targetMemberId: string,
+  baseRoster: RosterMember[],
+  history: RosterHistoryEntry[]
+): { available: string[]; takenBy: Map<string, RosterMember> } {
+  const rosterAtDate = resolveRosterAtDate(isoDate, baseRoster, history);
+  const takenBy = new Map<string, RosterMember>();
+  for (const m of rosterAtDate) {
+    if (m.id === targetMemberId) continue;
+    if (!isRosterMemberActive(m)) continue;
+    const leg = m.legenda.trim().toUpperCase();
+    if (leg) takenBy.set(leg, m);
+  }
+  const available = LEGENDA_ALPHABET.filter((letter) => !takenBy.has(letter));
+  return { available, takenBy };
+}
+
+/**
+ * Calcula a diferença entre dois estados de um militar nos campos rastreados
+ * pelo histórico temporal (`roster_history`).
+ */
+export function diffRosterTrackedFields(
+  prev: RosterMember,
+  next: RosterMember
+): RosterChangePatch {
+  const patch: RosterChangePatch = {};
+  const prevLeg = prev.legenda.trim().toUpperCase();
+  const nextLeg = next.legenda.trim().toUpperCase();
+  if (prevLeg !== nextLeg) patch.legenda = nextLeg;
+
+  const prevGrad = prev.grad.trim();
+  const nextGrad = next.grad.trim();
+  if (prevGrad !== nextGrad) patch.grad = nextGrad;
+
+  const prevActive = Boolean(prev.active);
+  const nextActive = Boolean(next.active);
+  if (prevActive !== nextActive) patch.active = nextActive;
+
+  const prevExcluso = Boolean(prev.excluso);
+  const nextExcluso = Boolean(next.excluso);
+  if (prevExcluso !== nextExcluso) patch.excluso = nextExcluso;
+
+  const prevSup = prev.sup !== false;
+  const nextSup = next.sup !== false;
+  if (prevSup !== nextSup) patch.sup = nextSup;
+
+  const prevFixo = prev.fixo !== false;
+  const nextFixo = next.fixo !== false;
+  if (prevFixo !== nextFixo) patch.fixo = nextFixo;
+
+  if (Number(prev.ant) !== Number(next.ant)) patch.ant = Number(next.ant);
+
+  const prevCrtec = (prev.crtecCode || '').trim().toUpperCase();
+  const nextCrtec = (next.crtecCode || '').trim().toUpperCase();
+  if (prevCrtec !== nextCrtec) patch.crtecCode = nextCrtec;
+
+  return patch;
 }
 
 const NON_DISCOUNTING_REASONS = new Set<UnavailabilityReason>([

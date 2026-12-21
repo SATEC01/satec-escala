@@ -21,16 +21,31 @@ export const ADMIN_BOOTSTRAP_EMAIL = 'tiopbsb@gmail.com';
 export const ADMIN_BOOTSTRAP_EMAILS = ['tiopbsb@gmail.com'] as const;
 
 /**
- * Quando ativo, bloqueia o acesso para todos os usuários exceto a conta master
- * (ADMIN_BOOTSTRAP_EMAILS), exibindo uma tela simples de "Em manutenção".
+ * Trava estática de emergência (desativada por padrão; o controle dinâmico
+ * fica em Firestore em system/maintenance, acionável pelo usuário master via console).
  */
-export const MAINTENANCE_MODE = true;
+export const MAINTENANCE_MODE = false;
 
 export function isBootstrapAdminEmail(
   email: string | null | undefined
 ): boolean {
   const lower = (email || '').trim().toLowerCase();
   return (ADMIN_BOOTSTRAP_EMAILS as readonly string[]).includes(lower);
+}
+
+/**
+ * Retorna true apenas quando o app está rodando no console do AI Studio
+ * (ais-dev-*.run.app) ou em ambiente local de desenvolvimento.
+ */
+export function isAiStudioConsoleEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return (
+    Boolean(import.meta.env.DEV) ||
+    /^ais-dev-.+\.run\.app$/i.test(host) ||
+    host === 'localhost' ||
+    host === '127.0.0.1'
+  );
 }
 
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);

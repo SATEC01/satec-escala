@@ -6,6 +6,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  onSnapshot,
   query,
   where,
   limit,
@@ -35,6 +36,7 @@ import type {
   RosterChangePatch,
   RosterChangeRecord,
   RosterFull,
+  RosterHistoryEntry,
   RosterMember,
   RosterPrivate,
   ScheduleRequest,
@@ -1268,6 +1270,7 @@ export async function fetchAuditLogs(): Promise<{
 export async function upsertPushToken(payload: {
   tokenId: string;
   uid: string;
+  memberId?: string;
   emailLower: string;
   legenda: string;
   userLabel: string;
@@ -1279,6 +1282,7 @@ export async function upsertPushToken(payload: {
   try {
     const ref = doc(db, 'push_tokens', cleanId);
     const common = {
+      ...(payload.memberId ? { memberId: payload.memberId.slice(0, 128) } : {}),
       emailLower: payload.emailLower.trim().toLowerCase().slice(0, 200),
       legenda: payload.legenda.trim().toUpperCase().slice(0, 8),
       userLabel: payload.userLabel.trim().slice(0, 100),
@@ -1434,10 +1438,12 @@ export async function createPermuta(payload: {
   requesterEmail: string;
   requesterName: string;
   requesterLegenda: string;
+  requesterMemberId?: string;
   fromMonthKey: string;
   fromDay: number;
   fromDate: string;
   targetLegenda: string;
+  targetMemberId?: string;
   targetName: string;
   targetEmail: string;
   toMonthKey: string;
@@ -1462,16 +1468,20 @@ export async function createPermuta(payload: {
     )
   ).slice(0, 4);
   try {
+    const cleanReqId = (payload.requesterMemberId || '').trim().slice(0, 128);
+    const cleanTgtId = (payload.targetMemberId || '').trim().slice(0, 128);
     const docData: Record<string, unknown> = {
       type: payload.type,
       requesterUid: payload.requesterUid.slice(0, 128),
       requesterEmail: payload.requesterEmail.trim().toLowerCase().slice(0, 200),
       requesterName: payload.requesterName.trim().slice(0, 100),
       requesterLegenda: payload.requesterLegenda.trim().toUpperCase().slice(0, 8),
+      ...(cleanReqId ? { requesterMemberId: cleanReqId } : {}),
       fromMonthKey: payload.fromMonthKey,
       fromDay: Number(payload.fromDay),
       fromDate: payload.fromDate,
       targetLegenda: payload.targetLegenda.trim().toUpperCase().slice(0, 8),
+      ...(cleanTgtId ? { targetMemberId: cleanTgtId } : {}),
       targetName: payload.targetName.trim().slice(0, 100),
       targetEmail: payload.targetEmail.trim().toLowerCase().slice(0, 200),
       toMonthKey: payload.type === 'casada' ? payload.toMonthKey : '',
@@ -1609,6 +1619,7 @@ export const ALL_BACKUP_COLLECTIONS = [
   'service_24h',
   'roster',
   'roster_private',
+  'roster_history',
   'roster_changes',
   'team_members',
   'admins',
@@ -1629,6 +1640,7 @@ export type RestorableCollectionName =
   | 'service_24h'
   | 'roster'
   | 'roster_private'
+  | 'roster_history'
   | 'roster_changes'
   | 'team_members'
   | 'months'
@@ -1755,6 +1767,118 @@ export async function deleteRosterChange(id: string): Promise<void> {
   const path = `roster_changes/${id}`;
   try {
     await deleteDoc(doc(db, 'roster_changes', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchRosterHistory(): Promise<RosterHistoryEntry[]> {
+  try {
+    const q = query(
+      collection(db, 'roster_history'),
+      orderBy('effectiveDate', 'asc'),
+      limit(1000)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        memberId: String(data.memberId || ''),
+        effectiveDate: String(data.effectiveDate || ''),
+        changes: (data.changes as RosterChangePatch) || {},
+        isBaseline: Boolean(data.isBaseline),
+        note: String(data.note || ''),
+        createdByUid: String(data.createdByUid || ''),
+        createdByName: data.createdByName
+          ? String(data.createdByName)
+          : undefined,
+        createdAt: data.createdAt ?? undefined,
+        updatedAt: data.updatedAt ?? undefined,
+      };
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'permission-denied') {
+      // Regras de roster_history ainda não publicadas — degrada com segurança
+      return [];
+    }
+    handleFirestoreError(err, OperationType.LIST, 'roster_history');
+  }
+}
+
+export async function createRosterHistoryEntry(payload: {
+  id?: string;
+  memberId: string;
+  effectiveDate: string;
+  changes: RosterChangePatch;
+  isBaseline?: boolean;
+  note: string;
+  createdByUid: string;
+  createdByName: string;
+}): Promise<string> {
+  const rawId =
+    payload.id || `rh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const id = rawId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `roster_history/${id}`;
+  try {
+    const ref = doc(db, 'roster_history', id);
+    const existingSnap = await getDoc(ref);
+    const sanitizedChanges = sanitizeRosterChangePatch(payload.changes);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        effectiveDate: payload.effectiveDate.slice(0, 10),
+        changes: sanitizedChanges,
+        ...(payload.isBaseline !== undefined
+          ? { isBaseline: Boolean(payload.isBaseline) }
+          : {}),
+        note: payload.note.trim().slice(0, 300),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        memberId: payload.memberId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128),
+        effectiveDate: payload.effectiveDate.slice(0, 10),
+        changes: sanitizedChanges,
+        ...(payload.isBaseline ? { isBaseline: true } : {}),
+        note: payload.note.trim().slice(0, 300),
+        createdByUid: payload.createdByUid.slice(0, 128),
+        createdByName: payload.createdByName.trim().slice(0, 100),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateRosterHistoryEntry(
+  id: string,
+  payload: {
+    effectiveDate: string;
+    changes: RosterChangePatch;
+    note: string;
+  }
+): Promise<void> {
+  const path = `roster_history/${id}`;
+  try {
+    await updateDoc(doc(db, 'roster_history', id), {
+      effectiveDate: payload.effectiveDate.slice(0, 10),
+      changes: sanitizeRosterChangePatch(payload.changes),
+      note: payload.note.trim().slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteRosterHistoryEntry(id: string): Promise<void> {
+  const path = `roster_history/${id}`;
+  try {
+    await deleteDoc(doc(db, 'roster_history', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -2057,7 +2181,7 @@ export async function restoreDatabaseBackup(
             safeData.createdAt = serverTimestamp();
           }
           await setDoc(ref, safeData);
-        } else if (colName === 'roster_changes') {
+        } else if (colName === 'roster_changes' || colName === 'roster_history') {
           const existingSnap = await getDoc(ref);
           const safeData: Record<string, unknown> = {
             ...restored,
@@ -2130,6 +2254,37 @@ export async function restoreDatabaseBackup(
     perCollection,
     errors,
   };
+}
+
+export function subscribeMaintenanceMode(
+  onChange: (enabled: boolean) => void
+): () => void {
+  const ref = doc(db, 'system', 'maintenance');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      onChange(snap.exists() && snap.data()?.enabled === true);
+    },
+    () => {
+      onChange(false);
+    }
+  );
+}
+
+export async function setMaintenanceMode(
+  enabled: boolean,
+  actorEmail: string
+): Promise<void> {
+  const path = 'system/maintenance';
+  try {
+    await setDoc(doc(db, 'system', 'maintenance'), {
+      enabled: Boolean(enabled),
+      updatedBy: actorEmail.trim().toLowerCase().slice(0, 200),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
 }
 
 

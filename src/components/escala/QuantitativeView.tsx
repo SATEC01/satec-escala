@@ -35,6 +35,7 @@ interface QuantitativeViewProps {
   roster: RosterMember[];
   baseRoster?: RosterMember[];
   rosterChanges?: RosterChangeRecord[];
+  hasHistory?: boolean;
   unavailabilities: UnavailabilityRecord[];
   maxSvc: number;
   minRestShifts: number;
@@ -50,6 +51,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
   roster,
   baseRoster,
   rosterChanges = [],
+  hasHistory = false,
   unavailabilities,
   maxSvc,
   minRestShifts,
@@ -561,7 +563,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
         </div>
       </div>
 
-      {isAdmin && !hasSnapshot && (
+      {!hasHistory && isAdmin && !hasSnapshot && (
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
           <div className="flex items-center gap-2 min-w-0">
             <Lock className="w-4 h-4 text-amber-700 shrink-0" />
@@ -584,7 +586,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
         </div>
       )}
 
-      {isAdmin && snapshotDiffersFromProjected && (
+      {!hasHistory && isAdmin && snapshotDiffersFromProjected && (
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-indigo-950">
           <div className="flex items-center gap-2 min-w-0">
             <RefreshCw className="w-4 h-4 text-indigo-700 shrink-0" />
@@ -632,7 +634,7 @@ export const QuantitativeView: React.FC<QuantitativeViewProps> = ({
               Expediente.
             </p>
           </div>
-          {hasSnapshot && (
+          {!hasHistory && hasSnapshot && (
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
               <Lock className="w-3 h-3 text-teal-700" />
               <span>Efetivo congelado ({schedule.rosterSnapshot!.length})</span>

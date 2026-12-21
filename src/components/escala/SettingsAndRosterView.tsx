@@ -1,17 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Save, Plus, Trash2, GripVertical, Check, Loader2 } from 'lucide-react';
+import {
+  Save,
+  Plus,
+  Trash2,
+  GripVertical,
+  Check,
+  Loader2,
+  Wrench,
+} from 'lucide-react';
 import type {
   GlobalSettings,
   RosterChangePatch,
-  RosterChangeRecord,
   RosterFull,
+  RosterHistoryEntry,
   Service24hConfig,
 } from '../../types/escala';
 import { isBootstrapAdminEmail } from '../../lib/auth';
 import { Service24hView } from './Service24hView';
 import { ExpedienteWorkloadCard } from './ExpedienteWorkloadCard';
 import { DatabaseBackupCard } from './DatabaseBackupCard';
-import { ScheduledRosterChangesCard } from './ScheduledRosterChangesCard';
+import { RosterHistoryCard } from './RosterHistoryCard';
 import type {
   DatabaseRestoreResult,
   RestorableCollectionName,
@@ -29,11 +37,15 @@ interface UnlinkedDbAccount {
 interface SettingsAndRosterViewProps {
   settings: GlobalSettings;
   roster: RosterFull[];
-  rosterChanges: RosterChangeRecord[];
+  rosterHistory: RosterHistoryEntry[];
   service24hConfig: Service24hConfig;
   unlinkedDbAccounts?: UnlinkedDbAccount[];
   isAdmin: boolean;
   canManageUsers: boolean;
+  isMasterUser: boolean;
+  isConsoleEnv?: boolean;
+  maintenanceMode?: boolean;
+  onToggleMaintenanceMode?: (enabled: boolean) => Promise<void>;
   userEmail?: string;
   onSaveSettings: (updated: GlobalSettings) => Promise<void>;
   onSaveService24h: (updated: Service24hConfig) => Promise<void>;
@@ -41,25 +53,13 @@ interface SettingsAndRosterViewProps {
   onArchiveMember: (member: RosterFull) => Promise<void>;
   onDeleteMember: (memberId: string, email?: string) => Promise<void>;
   onReorderRoster: (ordered: RosterFull[]) => Promise<void>;
-  onCreateRosterChange: (payload: {
-    effectiveMonth: string;
+  onCreateHistoryEntry: (payload: {
     memberId: string;
-    memberLabel: string;
+    effectiveDate: string;
     changes: RosterChangePatch;
     note: string;
   }) => Promise<void>;
-  onUpdateRosterChange: (
-    id: string,
-    payload: {
-      effectiveMonth: string;
-      memberId: string;
-      memberLabel: string;
-      changes: RosterChangePatch;
-      note: string;
-    }
-  ) => Promise<void>;
-  onDeleteRosterChange: (id: string) => Promise<void>;
-  onApplyRosterChanges: (changes: RosterChangeRecord[]) => Promise<void>;
+  onDeleteHistoryEntry: (entry: RosterHistoryEntry) => Promise<void>;
   onBackupExported?: (info: {
     totalDocs: number;
     filename: string;
@@ -86,11 +86,15 @@ function formatSaveError(err: unknown): string {
 export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   settings,
   roster,
-  rosterChanges,
+  rosterHistory,
   service24hConfig,
   unlinkedDbAccounts = [],
   isAdmin,
   canManageUsers,
+  isMasterUser,
+  isConsoleEnv = false,
+  maintenanceMode = false,
+  onToggleMaintenanceMode,
   userEmail = '',
   onSaveSettings,
   onSaveService24h,
@@ -98,13 +102,13 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   onArchiveMember,
   onDeleteMember: _onDeleteMember,
   onReorderRoster,
-  onCreateRosterChange,
-  onUpdateRosterChange,
-  onDeleteRosterChange,
-  onApplyRosterChanges,
+  onCreateHistoryEntry,
+  onDeleteHistoryEntry,
   onBackupExported,
   onBackupRestored,
 }) => {
+  const [togglingMaintenance, setTogglingMaintenance] = useState(false);
+  const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
   const [draftSettings, setDraftSettings] = useState<GlobalSettings>(settings);
   const [savingSection, setSavingSection] = useState<
     'unidade' | 'agenda' | 'crtec' | null
@@ -901,15 +905,14 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
         )}
       </section>
 
-      {/* 1b. Movimentações Programadas */}
-      <ScheduledRosterChangesCard
+      {/* 1b. Histórico e Alterações Programadas por Data */}
+      <RosterHistoryCard
         roster={orderedRoster}
-        rosterChanges={rosterChanges}
+        rosterHistory={rosterHistory}
         canManageUsers={canManageUsers}
-        onCreateChange={onCreateRosterChange}
-        onUpdateChange={onUpdateRosterChange}
-        onDeleteChange={onDeleteRosterChange}
-        onApplyChanges={onApplyRosterChanges}
+        isMasterUser={isMasterUser}
+        onCreateHistoryEntry={onCreateHistoryEntry}
+        onDeleteHistoryEntry={onDeleteHistoryEntry}
       />
 
       {/* 2. Parâmetros da Unidade */}
@@ -1282,6 +1285,85 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
           onExported={onBackupExported}
           onRestored={onBackupRestored}
         />
+      )}
+
+      {/* 7. Trava de Manutenção (somente Master em modo Console) */}
+      {isMasterUser && isConsoleEnv && onToggleMaintenanceMode && (
+        <section className="rounded-xl border border-amber-200 bg-white overflow-hidden">
+          <div className="px-6 py-4 border-b border-amber-100 bg-amber-50/50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                <Wrench className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Modo Manutenção (Console Master)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Visível e controlável apenas pela conta master via este console.
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-xs font-semibold px-2.5 py-1 rounded-md border ${
+                maintenanceMode
+                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              }`}
+            >
+              {maintenanceMode ? 'Em manutenção (travado)' : 'Sistema liberado'}
+            </span>
+          </div>
+
+          <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+              {maintenanceMode
+                ? 'O acesso em produção está bloqueado para todos os usuários. Somente a conta master autenticada por este console consegue utilizar o sistema.'
+                : 'O sistema está liberado normalmente para todos os usuários cadastrados. Ative a trava antes de realizar manutenções ou migrações.'}
+            </p>
+            <button
+              type="button"
+              disabled={togglingMaintenance}
+              onClick={async () => {
+                setTogglingMaintenance(true);
+                setMaintenanceError(null);
+                try {
+                  await onToggleMaintenanceMode(!maintenanceMode);
+                } catch (err: unknown) {
+                  setMaintenanceError(formatSaveError(err));
+                } finally {
+                  setTogglingMaintenance(false);
+                }
+              }}
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
+                maintenanceMode
+                  ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                  : 'bg-amber-600 hover:bg-amber-700 text-white'
+              }`}
+            >
+              {togglingMaintenance ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {togglingMaintenance
+                  ? 'Aplicando...'
+                  : maintenanceMode
+                  ? 'Destravar sistema'
+                  : 'Ativar modo manutenção'}
+              </span>
+            </button>
+          </div>
+
+          {maintenanceError && (
+            <div className="px-6 pb-5">
+              <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs break-words">
+                {maintenanceError}
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {/* Edit/Add Member Modal */}

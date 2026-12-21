@@ -32,6 +32,7 @@ export interface PushRegistrationUser {
   uid: string;
   email: string;
   legenda: string;
+  memberId?: string;
   userLabel: string;
 }
 
@@ -243,6 +244,7 @@ export async function enablePushNotifications(
     uid: user.uid,
     emailLower: user.email.trim().toLowerCase(),
     legenda: user.legenda,
+    memberId: user.memberId,
     userLabel: user.userLabel,
     token,
     platform: detectPlatformLabel(),

@@ -184,9 +184,14 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         const monthPast: DutyShiftItem[] = [];
 
         const sortedDays = [...m.days].sort((a, b) => a.day - b.day);
+        const myId = member?.id || '';
         for (const row of sortedDays) {
-          const inT1 = row.turno1.trim().toUpperCase() === leg;
-          const inT2 = row.turno2.trim().toUpperCase() === leg;
+          const inT1 = row.turno1MemberId
+            ? Boolean(myId && row.turno1MemberId === myId)
+            : row.turno1.trim().toUpperCase() === leg;
+          const inT2 = row.turno2MemberId
+            ? Boolean(myId && row.turno2MemberId === myId)
+            : row.turno2.trim().toUpperCase() === leg;
           if (!inT1 && !inT2) continue;
 
           const iso = formatIsoDate(m.year, m.month, row.day);
@@ -234,13 +239,15 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         pastGroups: past.reverse(),
         nextShift: firstUpcoming,
       };
-    }, [leg, months, todayIso]);
+    }, [leg, member?.id, months, todayIso]);
 
   const { activeUnavailabilities, pastUnavailabilities } = useMemo(() => {
+    const myId = member?.id || '';
     const mine = unavailabilities.filter(
       (u) =>
         isUnavailabilityActive(u) &&
-        ((leg && u.legenda.trim().toUpperCase() === leg) ||
+        ((u.memberId && myId && u.memberId === myId) ||
+          (!u.memberId && leg && u.legenda.trim().toUpperCase() === leg) ||
           u.createdByUid === userUid)
     );
 

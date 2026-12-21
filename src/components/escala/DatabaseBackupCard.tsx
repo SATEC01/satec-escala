@@ -42,9 +42,9 @@ const RESTORE_GROUPS: RestoreGroupOption[] = [
   },
   {
     id: 'roster',
-    label: 'Usuários, Efetivo, Movimentações e Acessos',
-    description: 'roster, roster_private, roster_changes, team_members',
-    collections: ['roster', 'roster_private', 'roster_changes', 'team_members'],
+    label: 'Usuários, Efetivo, Histórico e Acessos',
+    description: 'roster, roster_private, roster_history, roster_changes, team_members',
+    collections: ['roster', 'roster_private', 'roster_history', 'roster_changes', 'team_members'],
   },
   {
     id: 'months',
@@ -65,7 +65,8 @@ const COLLECTION_LABELS: Record<string, string> = {
   service_24h: 'Serviço 24h',
   roster: 'Efetivo',
   roster_private: 'Dados privados',
-  roster_changes: 'Movimentações prog.',
+  roster_history: 'Histórico do efetivo',
+  roster_changes: 'Movimentações legadas',
   team_members: 'Acessos',
   admins: 'Admins legados',
   months: 'Escalas mensais',

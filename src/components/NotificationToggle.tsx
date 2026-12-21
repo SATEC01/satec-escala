@@ -22,6 +22,7 @@ interface NotificationToggleProps {
   uid: string;
   email: string;
   legenda: string;
+  memberId?: string;
   userLabel: string;
   onNavigateTab?: (tab: string) => void;
 }
@@ -30,6 +31,7 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
   uid,
   email,
   legenda,
+  memberId,
   userLabel,
   onNavigateTab,
 }) => {
@@ -49,17 +51,17 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
     setEnv(getPushEnvironment());
   };
 
-  // Silently refresh token & legenda in Firestore if notifications are already enabled
+  // Silently refresh token, memberId & legenda in Firestore if notifications are already enabled
   useEffect(() => {
     if (!uid || !email) return;
-    const syncKey = `${uid}|${email}|${legenda}|${userLabel}`;
+    const syncKey = `${uid}|${email}|${legenda}|${memberId || ''}|${userLabel}`;
     if (syncedKeyRef.current === syncKey) return;
     syncedKeyRef.current = syncKey;
 
-    void syncPushTokenIfEnabled({ uid, email, legenda, userLabel }).then(() => {
+    void syncPushTokenIfEnabled({ uid, email, legenda, memberId, userLabel }).then(() => {
       refreshEnv();
     });
-  }, [uid, email, legenda, userLabel]);
+  }, [uid, email, legenda, memberId, userLabel]);
 
   // Listen for notification clicks and foreground pushes
   useEffect(() => {
@@ -95,7 +97,7 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
     setBusy(true);
     setFeedback(null);
     try {
-      await enablePushNotifications({ uid, email, legenda, userLabel });
+      await enablePushNotifications({ uid, email, legenda, memberId, userLabel });
       refreshEnv();
       setFeedback({
         type: 'success',

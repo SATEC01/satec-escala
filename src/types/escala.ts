@@ -60,8 +60,10 @@ export interface RosterFull extends RosterMember {
 
 export interface DayScheduleRow {
   day: number; // 1..31
-  turno1: string; // Legenda
-  turno2: string; // Legenda
+  turno1: string; // Legenda (exibição / compatibilidade)
+  turno2: string; // Legenda (exibição / compatibilidade)
+  turno1MemberId?: string; // ID imutável do militar no 1º turno
+  turno2MemberId?: string; // ID imutável do militar no 2º turno
   exp: string;    // Legendas separadas por espaço/vírgula
   inst: string;   // Legendas
   mis: string;    // Legendas em Missão
@@ -69,6 +71,7 @@ export interface DayScheduleRow {
 }
 
 export interface MemberMonthQuota {
+  memberId?: string; // ID imutável do militar
   legenda: string;
   targetShifts: number; // Quantitativo E14
   restrictionNote: string; // Quantitativo F14
@@ -118,6 +121,19 @@ export interface RosterChangeRecord {
   applied: boolean;
   appliedAt?: unknown;
   appliedBy?: string;
+  createdByUid: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RosterHistoryEntry {
+  id: string;
+  memberId: string;
+  effectiveDate: string; // YYYY-MM-DD
+  changes: RosterChangePatch;
+  isBaseline?: boolean;
+  note: string;
   createdByUid: string;
   createdByName?: string;
   createdAt?: unknown;
