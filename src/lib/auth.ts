@@ -20,6 +20,12 @@ export const SCOPES = [
 export const ADMIN_BOOTSTRAP_EMAIL = 'tiopbsb@gmail.com';
 export const ADMIN_BOOTSTRAP_EMAILS = ['tiopbsb@gmail.com'] as const;
 
+/**
+ * Quando ativo, bloqueia o acesso para todos os usuários exceto a conta master
+ * (ADMIN_BOOTSTRAP_EMAILS), exibindo uma tela simples de "Em manutenção".
+ */
+export const MAINTENANCE_MODE = true;
+
 export function isBootstrapAdminEmail(
   email: string | null | undefined
 ): boolean {

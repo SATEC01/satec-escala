@@ -7,6 +7,7 @@ import {
   Printer,
   ShieldCheck,
   Users,
+  Wrench,
 } from 'lucide-react';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -15,12 +16,14 @@ interface SignedOutLandingProps {
   onSignIn: () => void;
   isSigningIn: boolean;
   notice: string | null;
+  maintenanceMode?: boolean;
 }
 
 export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
   onSignIn,
   isSigningIn,
   notice,
+  maintenanceMode = false,
 }) => {
   const [showAbout, setShowAbout] = useState(false);
 
@@ -257,6 +260,22 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
           <div className="my-7 border-t border-slate-100" />
 
           <div className="space-y-4">
+            {maintenanceMode && (
+              <div
+                role="status"
+                className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-xs leading-relaxed flex items-start gap-2.5"
+              >
+                <Wrench
+                  className="w-4 h-4 mt-0.5 shrink-0 text-amber-700"
+                  aria-hidden="true"
+                />
+                <span>
+                  <strong>Sistema em manutenção.</strong> Acesso temporariamente
+                  restrito à administração.
+                </span>
+              </div>
+            )}
+
             <p className="text-sm text-slate-600 text-center leading-relaxed">
               Entre com sua conta Google autorizada para acessar o sistema.
             </p>
