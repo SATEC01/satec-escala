@@ -242,6 +242,23 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     });
   };
 
+  const usedLegendasByOthers = useMemo(() => {
+    const used = new Set<string>();
+    if (!editingMember) return used;
+    for (const m of orderedRoster) {
+      if (m.id === editingMember.id) continue;
+      if (m.excluso || !m.active) continue;
+      const leg = m.legenda.trim().toUpperCase();
+      if (leg) used.add(leg);
+    }
+    return used;
+  }, [orderedRoster, editingMember]);
+
+  const availableLegendaLetters = useMemo(() => {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+    return alphabet.filter((letter) => !usedLegendasByOthers.has(letter));
+  }, [usedLegendasByOthers]);
+
   const handleSaveMemberSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
@@ -251,11 +268,33 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     ) {
       return;
     }
+    const normalizedLegenda = editingMember.legenda.trim().toUpperCase();
+    const isSupervisor = editingMember.sup !== false;
+    const willBeActive = !editingMember.excluso && editingMember.active;
+
+    if (isSupervisor && !normalizedLegenda) {
+      setMemberError('Usuário supervisor precisa ter uma legenda selecionada.');
+      return;
+    }
+    if (
+      willBeActive &&
+      normalizedLegenda &&
+      usedLegendasByOthers.has(normalizedLegenda)
+    ) {
+      setMemberError(
+        `A legenda "${normalizedLegenda}" já está em uso por outro usuário ativo. Selecione uma letra disponível.`
+      );
+      return;
+    }
+
     setIsSavingMember(true);
     setMemberError(null);
     setRosterMsg(null);
     try {
-      await onSaveMember(editingMember);
+      await onSaveMember({
+        ...editingMember,
+        legenda: normalizedLegenda,
+      });
       setEditingMember(null);
       setConfirmDelete(false);
       setRosterMsg({
@@ -293,12 +332,29 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
   const handleReactivateFromModal = async () => {
     if (!canManageUsers || !editingMember) return;
+    const normalizedLegenda = editingMember.legenda.trim().toUpperCase();
+    const isSupervisor = editingMember.sup !== false;
+
+    if (isSupervisor && !normalizedLegenda) {
+      setMemberError(
+        'Usuário supervisor precisa ter uma legenda selecionada antes de reativar.'
+      );
+      return;
+    }
+    if (normalizedLegenda && usedLegendasByOthers.has(normalizedLegenda)) {
+      setMemberError(
+        `A legenda "${normalizedLegenda}" já está em uso por outro usuário ativo. Escolha outra letra disponível antes de reativar.`
+      );
+      return;
+    }
+
     setIsSavingMember(true);
     setMemberError(null);
     setRosterMsg(null);
     try {
       await onSaveMember({
         ...editingMember,
+        legenda: normalizedLegenda,
         excluso: false,
         active: true,
       });
@@ -321,6 +377,14 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     patch: Partial<Pick<RosterFull, 'role' | 'sup' | 'fixo' | 'admin'>>
   ) => {
     if (!canManageUsers) return;
+    if (patch.sup === true && !member.legenda.trim()) {
+      setConfirmDelete(false);
+      setMemberError(
+        'Usuário supervisor precisa de uma legenda. Selecione uma letra disponível e salve.'
+      );
+      setEditingMember({ ...member, sup: true });
+      return;
+    }
     const nextPatch = { ...patch };
     if (nextPatch.admin === true) {
       nextPatch.role = 'admin';
@@ -1238,25 +1302,48 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
             <div className="grid grid-cols-3 gap-3">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
-                  Legenda
+                  Legenda{editingMember.sup !== false ? ' *' : ''}
                 </label>
-                <input
-                  type="text"
-                  maxLength={1}
-                  pattern="[A-Za-z]?"
-                  value={editingMember.legenda}
-                  onChange={(e) =>
-                    setEditingMember({
-                      ...editingMember,
-                      legenda: e.target.value
-                        .replace(/[^a-zA-Z]/g, '')
-                        .toUpperCase()
-                        .slice(0, 1),
-                    })
-                  }
-                  placeholder="1 letra"
-                  className="w-full px-3 py-2 font-mono text-center rounded-lg border border-slate-200"
-                />
+                {(() => {
+                  const currentLeg = editingMember.legenda.trim().toUpperCase();
+                  const isCurrentAvailable =
+                    currentLeg !== '' &&
+                    availableLegendaLetters.includes(currentLeg);
+                  const isCurrentTaken =
+                    currentLeg !== '' && usedLegendasByOthers.has(currentLeg);
+                  return (
+                    <>
+                      <select
+                        required={editingMember.sup !== false}
+                        value={isCurrentAvailable ? currentLeg : ''}
+                        onChange={(e) => {
+                          setMemberError(null);
+                          setEditingMember({
+                            ...editingMember,
+                            legenda: e.target.value,
+                          });
+                        }}
+                        className="w-full px-3 py-2 font-mono text-center rounded-lg border border-slate-200 bg-white"
+                      >
+                        <option value="">
+                          {editingMember.sup !== false
+                            ? 'Selecione...'
+                            : 'Sem legenda'}
+                        </option>
+                        {availableLegendaLetters.map((letter) => (
+                          <option key={letter} value={letter}>
+                            {letter}
+                          </option>
+                        ))}
+                      </select>
+                      {isCurrentTaken && (
+                        <p className="mt-1 text-[10px] text-amber-700 leading-tight">
+                          Anterior ({currentLeg}) em uso.
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
