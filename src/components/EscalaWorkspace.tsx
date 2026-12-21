@@ -95,6 +95,7 @@ import {
   getDaysInMonth,
   getScheduleDisplayStatus,
   isRosterMemberActive,
+  MONTH_ABBR_PT,
   MONTH_NAMES_PT,
   projectRosterForMonth,
   resolveRosterForMonth,
@@ -947,6 +948,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     updated: MonthlySchedule,
     auditInfo?: { category: AuditLogCategory; message: string }
   ) => {
+    const prevMonth =
+      months.find((m) => m.monthKey === updated.monthKey) || null;
     await saveMonthlySchedule(updated);
     const savedLocal: MonthlySchedule = {
       ...updated,
@@ -961,6 +964,106 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       return next.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
     });
     setSelectedMonthKey(savedLocal.monthKey);
+
+    const monthShortYy = `${(
+      MONTH_ABBR_PT[savedLocal.month - 1] || ''
+    ).replace('.', '')}/${String(savedLocal.year).slice(-2)}`;
+
+    const prevDisplayStatus = prevMonth
+      ? getScheduleDisplayStatus(prevMonth).status
+      : 'open';
+    const nextDisplayStatus = getScheduleDisplayStatus(savedLocal).status;
+
+    // 1. Transição Aberta -> Rascunho (primeiro salvamento com supervisor escalado)
+    if (prevDisplayStatus === 'open' && nextDisplayStatus === 'draft') {
+      await enqueueNotification({
+        id: `schedule_draft_${savedLocal.monthKey}`,
+        type: 'schedule_draft',
+        targetLegendas: ['*'],
+        title: 'Nova escala à vista.',
+        body: `A escala de ${monthShortYy} acabou de entrar no forno. Logo teremos novidades.`,
+        url: '/?tab=escala',
+        tab: 'escala',
+        tag: `schedule-draft-${savedLocal.monthKey}`,
+        createdByUid: user.uid,
+      });
+    }
+
+    // 2. Transição para Publicada
+    if (prevMonth?.status !== 'published' && savedLocal.status === 'published') {
+      await enqueueNotification({
+        id: `schedule_published_${savedLocal.monthKey}`,
+        type: 'schedule_published',
+        targetLegendas: ['*'],
+        title: 'Escala publicada.',
+        body: `A escala de ${monthShortYy} acabou de ser publicada.`,
+        url: '/?tab=escala',
+        tab: 'escala',
+        tag: `schedule-published-${savedLocal.monthKey}`,
+        createdByUid: user.uid,
+      });
+    }
+
+    // 3. Alteração manual em escala já publicada (avisa somente os supervisores afetados)
+    if (
+      prevMonth &&
+      prevMonth.status === 'published' &&
+      savedLocal.status === 'published'
+    ) {
+      const prevDayMap = new Map<number, string>();
+      for (const row of prevMonth.days || []) {
+        prevDayMap.set(row.day, (row.turno1 || '').trim().toUpperCase());
+      }
+      const changesByLeg = new Map<
+        string,
+        { added: string[]; removed: string[] }
+      >();
+      const ensureEntry = (leg: string) => {
+        let entry = changesByLeg.get(leg);
+        if (!entry) {
+          entry = { added: [], removed: [] };
+          changesByLeg.set(leg, entry);
+        }
+        return entry;
+      };
+
+      const monthPad = String(savedLocal.month).padStart(2, '0');
+      for (const row of savedLocal.days || []) {
+        const prevLeg = prevDayMap.get(row.day) || '';
+        const nextLeg = (row.turno1 || '').trim().toUpperCase();
+        if (prevLeg === nextLeg) continue;
+        const ddMm = `${String(row.day).padStart(2, '0')}/${monthPad}`;
+        if (prevLeg) ensureEntry(prevLeg).removed.push(ddMm);
+        if (nextLeg) ensureEntry(nextLeg).added.push(ddMm);
+      }
+
+      const editStamp = Date.now();
+      for (const [leg, { added, removed }] of changesByLeg.entries()) {
+        const parts: string[] = [];
+        if (added.length > 0) {
+          parts.push(`entrou em ${added.join(', ')}`);
+        }
+        if (removed.length > 0) {
+          parts.push(`saiu de ${removed.join(', ')}`);
+        }
+        if (parts.length === 0) continue;
+
+        await enqueueNotification({
+          id: `schedule_edit_${savedLocal.monthKey}_${leg}_${editStamp}`,
+          type: 'schedule_published_edit',
+          targetLegendas: [leg],
+          title: 'Alteração na escala publicada',
+          body: `A escala de ${monthShortYy} foi alterada: você ${parts.join(
+            ' e '
+          )}.`,
+          url: '/?tab=escala',
+          tab: 'escala',
+          tag: `schedule-edit-${savedLocal.monthKey}-${leg}`,
+          createdByUid: user.uid,
+        });
+      }
+    }
+
     await logChange(
       auditInfo?.category || 'escala',
       auditInfo?.message ||
@@ -1121,7 +1224,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       rosterPublic.find(
         (m) => !m.excluso && m.legenda.trim().toUpperCase() === upperLeg
       );
-    await createUnavailability({
+    const createdUnavailId = await createUnavailability({
       ...payload,
       memberId: matchedMember?.id,
       status: 'approved',
@@ -1132,6 +1235,59 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         : `${formatBrDate(payload.startDate)} a ${formatBrDate(payload.endDate)}`;
     const situationText =
       payload.situation === 'confirmado' ? 'Confirmado' : 'Previsto';
+    const situationSuffix =
+      payload.situation === 'previsto' ? ' — prevista' : '';
+
+    // Notificação somente no lançamento (não na confirmação):
+    // - Se lançada por admin/escalante -> avisa apenas o militar afetado (se for outra pessoa)
+    // - Se lançada por supervisor -> avisa os admins/escalantes
+    if (viewIsAdmin) {
+      if (upperLeg && upperLeg !== effectiveUserLegenda) {
+        const actorLabel = payload.createdByName || currentUserLabel || 'Escalante';
+        await enqueueNotification({
+          id: `unavail_new_${createdUnavailId}`,
+          type: 'unavailability_created',
+          targetLegendas: [upperLeg],
+          title: 'Indisponibilidade registrada',
+          body: `${actorLabel} registrou uma indisponibilidade para você (${payload.reason}, ${periodText}${situationSuffix}).`,
+          url: '/?tab=indisponibilidades',
+          tab: 'indisponibilidades',
+          tag: `unavail-new-${createdUnavailId}`,
+          createdByUid: user.uid,
+        });
+      }
+    } else {
+      const adminLegendas = Array.from(
+        new Set(
+          rosterPublic
+            .filter(
+              (m) =>
+                isRosterMemberActive(m) &&
+                (m.role === 'admin' || Boolean(m.admin)) &&
+                (m.legenda || '').trim() !== ''
+            )
+            .map((m) => m.legenda.trim().toUpperCase())
+            .filter((leg) => leg !== upperLeg)
+        )
+      );
+      if (adminLegendas.length > 0) {
+        const memberDisplay = matchedMember
+          ? `${matchedMember.grad} ${matchedMember.nomeGuerra}`.trim()
+          : payload.createdByName || upperLeg;
+        await enqueueNotification({
+          id: `unavail_new_${createdUnavailId}`,
+          type: 'unavailability_created',
+          targetLegendas: adminLegendas,
+          title: 'Nova indisponibilidade lançada',
+          body: `${memberDisplay} (${upperLeg}) lançou indisponibilidade (${payload.reason}, ${periodText}${situationSuffix}).`,
+          url: '/?tab=indisponibilidades',
+          tab: 'indisponibilidades',
+          tag: `unavail-new-${createdUnavailId}`,
+          createdByUid: user.uid,
+        });
+      }
+    }
+
     await logChange(
       'indisponibilidade',
       `Informou indisponibilidade de ${payload.legenda} (${periodText}) — ${

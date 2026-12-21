@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowLeftRight,
+  Bell,
   CalendarClock,
   CalendarDays,
   CalendarOff,
@@ -52,7 +53,8 @@ export const AboutView: React.FC<AboutViewProps> = ({
     { id: 'regras', label: 'Regras e cálculos' },
     { id: 'permutas', label: 'Permutas' },
     { id: 'efetivo', label: 'Efetivo e histórico' },
-    { id: 'dicas', label: 'App e segurança' },
+    { id: 'notificacoes', label: 'Notificações' },
+    { id: 'dicas', label: 'App e backup' },
     ...(isSuperAdmin
       ? [{ id: 'tecnica', label: 'Informações técnicas' }]
       : []),
@@ -518,7 +520,119 @@ export const AboutView: React.FC<AboutViewProps> = ({
         </div>
       </section>
 
-      {/* 6. App, Notificações e Backup */}
+      {/* 6. Notificações Automáticas */}
+      <section
+        id="sobre-notificacoes"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <Bell className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Notificações automáticas
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Avisos push enviados ao celular ou computador quando ativados no
+              ícone de sino da barra superior.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-6 space-y-4 text-xs text-slate-600 leading-relaxed">
+          <p>
+            A central de notificações faz verificações automáticas{' '}
+            <strong>a cada 30 minutos, das 07h às 23h</strong> (horário de
+            Brasília), disparando cada aviso apenas uma vez para os dispositivos
+            com alertas ativos:
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Serviço no dia seguinte
+              </div>
+              <p>
+                Lembrete enviado na véspera (a partir das 07h) ao supervisor
+                escalado para o serviço 24h na SUP.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Indisponibilidade prevista sem confirmação
+              </div>
+              <p>
+                Lembrete ao supervisor quando há uma indisponibilidade ainda
+                marcada como <strong>Prevista</strong> faltando 60 dias ou menos
+                para começar.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Solicitações e respostas de permuta
+              </div>
+              <p>
+                Avisa o substituto sobre novo pedido de troca, o solicitante
+                quando há aceite ou recusa, e ambos os envolvidos quando a
+                permuta é executada ou aprovada pelo escalante.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Nova escala em rascunho
+              </div>
+              <p>
+                Avisa toda a equipe quando uma competência recém-criada entra em
+                fase de montagem (passa de <strong>Aberta</strong> para{' '}
+                <strong>Rascunho</strong>).
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Escala publicada
+              </div>
+              <p>
+                Avisa toda a equipe no momento em que a escala mensal é
+                oficialmente publicada.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
+              <div className="font-semibold text-slate-900">
+                Alteração manual em escala publicada
+              </div>
+              <p>
+                Caso o escalante altere diretamente algum dia em uma escala já
+                publicada, avisa apenas os supervisores que entraram ou saíram
+                daqueles serviços.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1 md:col-span-2">
+              <div className="font-semibold text-slate-900">
+                Lançamento de indisponibilidade
+              </div>
+              <p>
+                Quando lançada por um supervisor, avisa o escalante/admin;
+                quando lançada diretamente por um escalante/admin, avisa apenas
+                o militar afetado. Confirmações posteriores não geram novo
+                aviso.
+              </p>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500">
+            No iPhone/iPad, o iOS exige que o app seja adicionado à{' '}
+            <strong>Tela de Início</strong> pelo Safari antes de ativar as
+            notificações.
+          </p>
+        </div>
+      </section>
+
+      {/* 7. App instalável e Backup */}
       <section
         id="sobre-dicas"
         className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
@@ -527,7 +641,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
           <Smartphone className="w-4 h-4 text-teal-700 shrink-0" />
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Aplicativo instalável, notificações e backup
+              Aplicativo instalável e backup
             </h3>
           </div>
         </div>
@@ -537,13 +651,12 @@ export const AboutView: React.FC<AboutViewProps> = ({
             <Smartphone className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
             <div>
               <div className="font-semibold text-slate-900">
-                Instalação e alertas no dispositivo
+                Instalação no celular ou computador
               </div>
               <p className="mt-1">
                 Você pode instalar o <strong>Escala TIOP BSB</strong> na tela
-                inicial do celular ou computador pelo botão na barra superior e
-                ativar as notificações para receber avisos de solicitações de
-                permuta e movimentações relevantes.
+                inicial do celular ou computador pelo botão na barra superior
+                para acesso rápido como aplicativo.
               </p>
             </div>
           </div>
