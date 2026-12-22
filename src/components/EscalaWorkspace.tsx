@@ -483,9 +483,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           Boolean(teamInfo?.admin) ||
           Boolean(m.admin);
         const resolvedMemberRole: 'admin' | 'supervisor' =
-          resolvedMemberAdmin ||
-          teamInfo?.role === 'admin' ||
-          m.role === 'admin'
+          teamInfo?.role === 'admin' || m.role === 'admin'
             ? 'admin'
             : 'supervisor';
         return {
@@ -915,9 +913,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         Boolean(teamInfo?.admin) ||
         Boolean(m.admin);
       const resolvedMemberRole: 'admin' | 'supervisor' =
-        resolvedMemberAdmin ||
-        teamInfo?.role === 'admin' ||
-        m.role === 'admin'
+        teamInfo?.role === 'admin' || m.role === 'admin'
           ? 'admin'
           : 'supervisor';
       return {
@@ -3229,7 +3225,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                       <option key={m.id} value={m.id}>
                         {m.legenda ? `${m.legenda} — ` : ''}
                         {`${m.grad} ${m.nomeGuerra}`.trim()}
-                        {m.admin
+                        {m.admin && m.role === 'admin'
+                          ? ' (Admin / Escalante)'
+                          : m.admin
                           ? ' (Admin)'
                           : m.role === 'admin'
                           ? ' (Escalante)'
@@ -3549,7 +3547,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                     `Cadastrou usuário ${displayName}${legPart} (Ant: ${
                       member.ant
                     }${member.email ? `, ${member.email}` : ''}${
-                      member.admin ? ', Admin' : member.role === 'admin' ? ', Escalante' : ''
+                      member.admin && member.role === 'admin'
+                        ? ', Admin, Escalante'
+                        : member.admin
+                        ? ', Admin'
+                        : member.role === 'admin'
+                        ? ', Escalante'
+                        : ''
                     }${
                       shiftedCount > 0
                         ? `, antiguidade de ${shiftedCount} usuário(s) incrementada`

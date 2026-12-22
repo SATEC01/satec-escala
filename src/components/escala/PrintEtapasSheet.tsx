@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react';
 import type { GlobalSettings, MonthlySchedule, RosterFull } from '../../types/escala';
-import { isBootstrapAdminEmail } from '../../lib/auth';
 import { isRosterMemberActive, MONTH_NAMES_PT } from '../../lib/scheduleEngine';
 
 interface PrintEtapasSheetProps {
@@ -21,34 +20,14 @@ export const PrintEtapasSheet: React.FC<PrintEtapasSheetProps> = ({
 }) => {
   const escalanteLabel = useMemo(() => {
     const activeEscalantes = roster
-      .filter(
-        (m) =>
-          isRosterMemberActive(m) &&
-          (m.role === 'admin' || Boolean(m.admin)) &&
-          !isBootstrapAdminEmail(m.email)
-      )
+      .filter((m) => isRosterMemberActive(m) && m.role === 'admin')
       .sort((a, b) => {
         const antDiff = (Number(a.ant) || 999) - (Number(b.ant) || 999);
         if (antDiff !== 0) return antDiff;
         return a.nomeGuerra.localeCompare(b.nomeGuerra);
       });
 
-    const fallbackEscalantes =
-      activeEscalantes.length > 0
-        ? activeEscalantes
-        : roster
-            .filter(
-              (m) =>
-                isRosterMemberActive(m) &&
-                (m.role === 'admin' || Boolean(m.admin))
-            )
-            .sort((a, b) => {
-              const antDiff = (Number(a.ant) || 999) - (Number(b.ant) || 999);
-              if (antDiff !== 0) return antDiff;
-              return a.nomeGuerra.localeCompare(b.nomeGuerra);
-            });
-
-    const senior = fallbackEscalantes[0];
+    const senior = activeEscalantes[0];
     if (senior) {
       const label = [senior.grad, senior.nomeGuerra].filter(Boolean).join(' ').trim();
       if (label) return label;

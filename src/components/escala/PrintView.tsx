@@ -190,6 +190,26 @@ export const PrintView: React.FC<PrintViewProps> = ({
     [settings.turnoInicio, settings.turnoDuracaoHrs]
   );
 
+  const escalanteLabel = useMemo(() => {
+    const activeEscalantes = roster
+      .filter((m) => isRosterMemberActive(m) && m.role === 'admin')
+      .sort((a, b) => {
+        const antDiff = (Number(a.ant) || 999) - (Number(b.ant) || 999);
+        if (antDiff !== 0) return antDiff;
+        return a.nomeGuerra.localeCompare(b.nomeGuerra);
+      });
+
+    const senior = activeEscalantes[0];
+    if (senior) {
+      const label = [senior.grad, senior.esp, senior.nomeGuerra]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      if (label) return label;
+    }
+    return settings.escalanteAbrev || settings.escalante || '—';
+  }, [roster, settings.escalanteAbrev, settings.escalante]);
+
   const monthAbbrYear = `${MONTH_ABBR_PT[schedule.month - 1] || ''} / ${
     schedule.year
   }`;
@@ -541,7 +561,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
                 ESCALANTE
               </td>
               <td className="border border-black px-1 py-[2px] text-center truncate">
-                {settings.escalanteAbrev || settings.escalante}
+                {escalanteLabel}
               </td>
               <td
                 colSpan={4}

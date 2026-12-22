@@ -487,7 +487,7 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
   const resolvedAdmin =
     isBootstrapAdminEmail(emailLower) || (!isExcluso && Boolean(member.admin));
   const resolvedRole: 'admin' | 'supervisor' =
-    resolvedAdmin || member.role === 'admin' ? 'admin' : 'supervisor';
+    member.role === 'admin' ? 'admin' : 'supervisor';
   const resolvedSup = member.sup !== false;
   const cleanLegenda = member.legenda
     .replace(/[^a-zA-Z]/g, '')
@@ -1942,7 +1942,7 @@ export async function applyRosterChangesToBase(
       isBootstrapAdminEmail(emailLower) ||
       (!isExcluso && Boolean(updated.admin));
     const resolvedRole: 'admin' | 'supervisor' =
-      resolvedAdmin || updated.role === 'admin' ? 'admin' : 'supervisor';
+      updated.role === 'admin' ? 'admin' : 'supervisor';
     const cleanLegenda = updated.legenda
       .replace(/[^a-zA-Z]/g, '')
       .toUpperCase()

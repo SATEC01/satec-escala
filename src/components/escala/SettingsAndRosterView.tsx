@@ -531,11 +531,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       setEditingMember({ ...member, sup: true });
       return;
     }
-    const nextPatch = { ...patch };
-    if (nextPatch.admin === true) {
-      nextPatch.role = 'admin';
-    }
-    const updated: RosterFull = { ...member, ...nextPatch };
+    const updated: RosterFull = { ...member, ...patch };
     setOrderedRoster((prev) =>
       prev.map((m) => (m.id === member.id ? updated : m))
     );
@@ -550,7 +546,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       const changedParts: string[] = [];
       if (patch.admin !== undefined) {
         changedParts.push(`Admin: ${patch.admin ? 'Sim' : 'Não'}`);
-      } else if (patch.role !== undefined) {
+      }
+      if (patch.role !== undefined) {
         changedParts.push(`Escalante: ${patch.role === 'admin' ? 'Sim' : 'Não'}`);
       }
       if (patch.sup !== undefined) {
@@ -710,7 +707,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
               {visibleRoster.map((m) => {
                 const isBootstrap = isBootstrapAdminEmail(m.email);
                 const isMemberAdmin = isBootstrap || Boolean(m.admin);
-                const isEscalante = isMemberAdmin || m.role === 'admin';
+                const isEscalante = m.role === 'admin';
                 const isSup = m.sup !== false;
                 const isFixo = m.fixo !== false;
                 const isDragging = draggedId === m.id;
@@ -810,13 +807,12 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                             const nextAdmin = e.target.value === 'sim';
                             void handleInlineFieldUpdate(m, {
                               admin: nextAdmin,
-                              ...(nextAdmin ? { role: 'admin' } : {}),
                             });
                           }}
                           title={
                             isBootstrap
                               ? 'Administrador principal não pode ser alterado'
-                              : 'Concede acesso total, incluindo gestão de usuários'
+                              : 'Concede acesso total (inclui permissões de Escalante e gestão de usuários)'
                           }
                           aria-label={`Admin ${m.nomeGuerra}`}
                           className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
@@ -844,12 +840,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       {canManageUsers ? (
                         <select
                           value={isEscalante ? 'sim' : 'nao'}
-                          disabled={
-                            isBootstrap ||
-                            isMemberAdmin ||
-                            isRowBusy ||
-                            Boolean(m.excluso)
-                          }
+                          disabled={isRowBusy || Boolean(m.excluso)}
                           onMouseDown={(e) => e.stopPropagation()}
                           onChange={(e) =>
                             void handleInlineFieldUpdate(m, {
@@ -859,11 +850,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                                   : 'supervisor',
                             })
                           }
-                          title={
-                            isBootstrap || isMemberAdmin
-                              ? 'Administradores já possuem acesso de Escalante'
-                              : 'Definir se é Escalante'
-                          }
+                          title="Define se é Escalante oficial (exibido nas impressões e com acesso de escalante)"
                           aria-label={`Escalante ${m.nomeGuerra}`}
                           className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
                             isEscalante
@@ -999,7 +986,9 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                       {acc.email}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
-                      {acc.admin
+                      {acc.admin && acc.role === 'admin'
+                        ? 'Admin / Escalante'
+                        : acc.admin
                         ? 'Admin'
                         : acc.role === 'admin'
                         ? 'Escalante'
@@ -1027,7 +1016,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                         ant: nextAnt,
                         crtecCode: '',
                         active: acc.active,
-                        role: acc.admin ? 'admin' : acc.role,
+                        role: acc.role,
                         sup: false,
                         fixo: false,
                         admin: acc.admin,
@@ -2075,18 +2064,16 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
             <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2.5 pt-1">
               <label
                 className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-                title="Acesso total ao sistema, incluindo cadastro e edição de usuários"
+                title="Acesso total ao sistema (inclui permissões de Escalante e gestão de usuários)"
               >
                 <input
                   type="checkbox"
                   checked={isBootstrapMember ? true : Boolean(editingMember.admin)}
                   disabled={isBootstrapMember}
                   onChange={(e) => {
-                    const checked = e.target.checked;
                     setEditingMember({
                       ...editingMember,
-                      admin: checked,
-                      role: checked ? 'admin' : editingMember.role,
+                      admin: e.target.checked,
                     });
                   }}
                   className="rounded border-slate-300 text-teal-700"
@@ -2096,16 +2083,11 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
               <label
                 className="inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-                title="Pode montar, editar e publicar escalas (já incluído para Admin)"
+                title="Define se é Escalante oficial (exibido nas impressões e pode gerenciar escalas)"
               >
                 <input
                   type="checkbox"
-                  checked={
-                    isBootstrapMember || editingMember.admin
-                      ? true
-                      : editingMember.role === 'admin'
-                  }
-                  disabled={isBootstrapMember || Boolean(editingMember.admin)}
+                  checked={editingMember.role === 'admin'}
                   onChange={(e) =>
                     setEditingMember({
                       ...editingMember,
