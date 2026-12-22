@@ -19,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import firebaseConfig from '../../../firebase-applet-config.json';
+import packageJson from '../../../package.json';
 import type { Service24hConfig } from '../../types/escala';
 
 interface AboutViewProps {
@@ -73,7 +74,13 @@ export const AboutView: React.FC<AboutViewProps> = ({
               <h2 className="text-lg font-bold tracking-tight text-slate-900">
                 Sobre o Escala TIOP BSB
               </h2>
-              <p className="text-xs text-slate-600 mt-1 leading-relaxed max-w-2xl">
+              <p className="text-xs text-slate-500 mt-0.5">
+                Versão:{' '}
+                <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                  {packageJson.version}
+                </span>
+              </p>
+              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed max-w-2xl">
                 Guia de referência rápida sobre o funcionamento, regras de
                 cálculo e rotinas operacionais da escala de Supervisores 24h da
                 TIOP.
