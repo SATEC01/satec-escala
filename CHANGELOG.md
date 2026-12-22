@@ -8,6 +8,14 @@ Todas as alterações relevantes do projeto são documentadas neste arquivo, seg
 
 ---
 
+## [1.5.2] — 2026-12-22
+### Alterado
+- Remoção da indicação de tamanho/orientação de papel nos botões de seleção de relatório da aba **Impressão**.
+- Formatação do campo **PERÍODO** na folha de **Escala** com zero à esquerda (`dd/mm/yyyy`).
+- Simplificação dos títulos na barra da aba **Impressão** (`Escala: MMM/YYYY`, `Etapas de 10x: MMM/YYYY` e `Adicional noturno: MMM/YYYY`), remoção dos subtítulos e alteração do botão para **Imprimir**.
+
+---
+
 ## [1.5.1] — 2026-12-22
 ### Alterado
 - Opção **Adicional Noturno** mantida sempre visível na aba **Impressão**, exibindo um aviso claro quando não houver funcionário civil (`CV`) de serviço na competência selecionada.
