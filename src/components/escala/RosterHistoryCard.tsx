@@ -22,6 +22,7 @@ import {
 interface RosterHistoryCardProps {
   roster: RosterFull[];
   rosterHistory: RosterHistoryEntry[];
+  graduacoesOptions: string[];
   canManageUsers: boolean;
   onCreateHistoryEntry: (payload: {
     memberId: string;
@@ -49,6 +50,7 @@ function getDefaultNextMonthStartIso(): string {
 export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
   roster,
   rosterHistory,
+  graduacoesOptions,
   canManageUsers,
   onCreateHistoryEntry,
   onDeleteHistoryEntry,
@@ -362,18 +364,30 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
                   <label className="block font-medium text-slate-700 mb-1">
                     Nova Graduação
                   </label>
-                  <input
-                    type="text"
-                    maxLength={20}
-                    placeholder={
-                      selectedMemberAtDate
-                        ? `Atual em ${formatDateBr(effectiveDate)}: ${selectedMemberAtDate.grad}`
-                        : 'Ex.: 1S, SO'
-                    }
+                  <select
+                    disabled={!memberId || graduacoesOptions.length === 0}
                     value={gradInput}
                     onChange={(e) => setGradInput(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white"
-                  />
+                    title={
+                      graduacoesOptions.length === 0
+                        ? 'Cadastre as graduações no card Sistema'
+                        : undefined
+                    }
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                  >
+                    <option value="">
+                      {selectedMemberAtDate?.grad
+                        ? `Manter (${selectedMemberAtDate.grad})`
+                        : graduacoesOptions.length === 0
+                        ? 'Nenhuma configurada'
+                        : 'Sem alteração'}
+                    </option>
+                    {graduacoesOptions.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>

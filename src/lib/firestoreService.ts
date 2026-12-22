@@ -46,6 +46,7 @@ import type {
   UnavailabilitySituation,
   UserRoleInfo,
 } from '../types/escala';
+import { normalizeGraduacoesInput } from '../types/escala';
 import {
   applyPatchToRosterMember,
   buildEmptyMonthDays,
@@ -64,6 +65,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   omSetor: '',
   ramal: '',
   tipoEtapa: 'Mensal (10x)',
+  graduacoes: '',
   efetivoTiop: 12,
   chTurno: 24,
   chExp: 4.5,
@@ -306,6 +308,7 @@ export async function fetchGlobalSettings(): Promise<GlobalSettings | null> {
       omSetor: String(d.omSetor || ''),
       ramal: String(d.ramal || ''),
       tipoEtapa: String(d.tipoEtapa || 'Mensal (10x)'),
+      graduacoes: normalizeGraduacoesInput(String(d.graduacoes || '')),
       efetivoTiop: Number(d.efetivoTiop ?? 12),
       chTurno: Number(d.chTurno ?? 24),
       chExp: Number(d.chExp ?? 4.5),
@@ -340,6 +343,10 @@ export async function saveGlobalSettings(
       omSetor: (settings.omSetor || '').slice(0, 120),
       ramal: (settings.ramal || '').slice(0, 40),
       tipoEtapa: (settings.tipoEtapa || '').slice(0, 80),
+      graduacoes: normalizeGraduacoesInput(settings.graduacoes || '').slice(
+        0,
+        300
+      ),
       efetivoTiop: Number(settings.efetivoTiop),
       chTurno: Number(settings.chTurno),
       chExp: Number(settings.chExp),

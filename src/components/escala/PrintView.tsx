@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Printer } from 'lucide-react';
+import { FileText, Printer, Table2 } from 'lucide-react';
 import type {
   GlobalSettings,
   MonthlySchedule,
@@ -277,54 +277,70 @@ export const PrintView: React.FC<PrintViewProps> = ({
         printDoc === 'etapas' ? 'landscape' : 'portrait'
       }; margin: ${printDoc === 'etapas' ? '6mm 7mm' : '7mm 8mm'}; } }`}</style>
 
+      {/* Screen-only document switcher row (dedicated prominent line) */}
+      <div
+        role="tablist"
+        aria-label="Tipo de documento para impressão"
+        className="no-print grid grid-cols-2 gap-3"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={printDoc === 'escala'}
+          onClick={() => setPrintDoc('escala')}
+          className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl border text-sm font-semibold transition-all cursor-pointer ${
+            printDoc === 'escala'
+              ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
+              : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300 hover:bg-teal-50/40'
+          }`}
+        >
+          <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Escala</span>
+          <span
+            className={`text-[11px] font-normal hidden sm:inline ${
+              printDoc === 'escala' ? 'text-teal-100' : 'text-slate-400'
+            }`}
+          >
+            (A4 Retrato)
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={printDoc === 'etapas'}
+          onClick={() => setPrintDoc('etapas')}
+          className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl border text-sm font-semibold transition-all cursor-pointer ${
+            printDoc === 'etapas'
+              ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
+              : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300 hover:bg-teal-50/40'
+          }`}
+        >
+          <Table2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Etapas</span>
+          <span
+            className={`text-[11px] font-normal hidden sm:inline ${
+              printDoc === 'etapas' ? 'text-teal-100' : 'text-slate-400'
+            }`}
+          >
+            (A4 Paisagem)
+          </span>
+        </button>
+      </div>
+
       {/* Screen-only toolbar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <div
-            role="tablist"
-            aria-label="Tipo de documento para impressão"
-            className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={printDoc === 'escala'}
-              onClick={() => setPrintDoc('escala')}
-              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
-                printDoc === 'escala'
-                  ? 'bg-white text-teal-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Escala
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={printDoc === 'etapas'}
-              onClick={() => setPrintDoc('etapas')}
-              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
-                printDoc === 'etapas'
-                  ? 'bg-white text-teal-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Etapas
-            </button>
-          </div>
-
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              {printDoc === 'escala'
-                ? 'Escala Oficial — A4 Retrato (página única)'
-                : 'Planilha de Controle de Etapas — A4 Paisagem'}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {printDoc === 'escala'
-                ? 'Layout oficial DECEA / CINDACTA I calibrado para caber em uma folha A4 retrato.'
-                : 'Planilha oficial CINDACTA I em A4 paisagem com supervisores escalados no mês (ordem de antiguidade).'}
-            </p>
-          </div>
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            {printDoc === 'escala'
+              ? 'Escala Oficial — A4 Retrato (página única)'
+              : 'Planilha de Controle de Etapas — A4 Paisagem'}
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {printDoc === 'escala'
+              ? 'Layout oficial DECEA / CINDACTA I calibrado para caber em uma folha A4 retrato.'
+              : 'Planilha oficial CINDACTA I em A4 paisagem com supervisores escalados no mês (ordem de antiguidade).'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-4">

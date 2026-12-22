@@ -8,12 +8,14 @@ import {
   Loader2,
   Wrench,
 } from 'lucide-react';
-import type {
-  GlobalSettings,
-  RosterChangePatch,
-  RosterFull,
-  RosterHistoryEntry,
-  Service24hConfig,
+import {
+  normalizeGraduacoesInput,
+  parseGraduacoesList,
+  type GlobalSettings,
+  type RosterChangePatch,
+  type RosterFull,
+  type RosterHistoryEntry,
+  type Service24hConfig,
 } from '../../types/escala';
 import { isBootstrapAdminEmail } from '../../lib/auth';
 import { Service24hView } from './Service24hView';
@@ -111,10 +113,10 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
   const [draftSettings, setDraftSettings] = useState<GlobalSettings>(settings);
   const [savingSection, setSavingSection] = useState<
-    'unidade' | 'agenda' | 'crtec' | null
+    'unidade' | 'sistema' | 'agenda' | 'crtec' | null
   >(null);
   const [savedSectionMsg, setSavedSectionMsg] = useState<{
-    section: 'unidade' | 'agenda' | 'crtec';
+    section: 'unidade' | 'sistema' | 'agenda' | 'crtec';
     type: 'success' | 'error';
     text: string;
   } | null>(null);
@@ -194,6 +196,44 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     [orderedRoster]
   );
 
+  const maxAllowedMinRest = Math.max(1, fixedSupervisorsCount - 1);
+  const clampMinRest = (val: number) =>
+    Math.min(maxAllowedMinRest, Math.max(1, Math.round(val || 1)));
+
+  const [draftMaxSvc, setDraftMaxSvc] = useState<number>(
+    service24hConfig.maxSvc ?? 7
+  );
+  const [draftMinRestShifts, setDraftMinRestShifts] = useState<number>(() =>
+    Math.min(
+      Math.max(1, fixedSupervisorsCount - 1),
+      Math.max(1, Math.round(service24hConfig.minRestShifts ?? 2))
+    )
+  );
+
+  useEffect(() => {
+    setDraftMaxSvc(service24hConfig.maxSvc ?? 7);
+    setDraftMinRestShifts(
+      Math.min(
+        maxAllowedMinRest,
+        Math.max(1, Math.round(service24hConfig.minRestShifts ?? 2))
+      )
+    );
+  }, [
+    service24hConfig.maxSvc,
+    service24hConfig.minRestShifts,
+    maxAllowedMinRest,
+  ]);
+
+  const graduacoesOptions = useMemo(
+    () => parseGraduacoesList(settings.graduacoes),
+    [settings.graduacoes]
+  );
+
+  const draftGraduacoesPreview = useMemo(
+    () => parseGraduacoesList(draftSettings.graduacoes),
+    [draftSettings.graduacoes]
+  );
+
   const handleSaveSettingsSection = async (
     section: 'unidade' | 'agenda' | 'crtec',
     e: React.FormEvent
@@ -226,6 +266,101 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     }
   };
 
+  const handleSaveSistema = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+
+    const normalizedGraduacoes = normalizeGraduacoesInput(
+      draftSettings.graduacoes || ''
+    ).slice(0, 300);
+    const nextTurnoInicio =
+      (draftSettings.turnoInicio || '06:30').trim().slice(0, 10) || '06:30';
+    const nextTurnoDuracaoHrs = Math.min(
+      48,
+      Math.max(1, Number(draftSettings.turnoDuracaoHrs) || 24)
+    );
+    const nextChInst = Math.min(
+      24,
+      Math.max(0, Number(draftSettings.chInst) || 0)
+    );
+    const nextEfetivoTiop = Math.min(
+      100,
+      Math.max(1, Math.round(Number(draftSettings.efetivoTiop) || 12))
+    );
+    const nextCalLocal = (draftSettings.calLocal || '').trim().slice(0, 200);
+    const nextCalDescricao = (draftSettings.calDescricao || '')
+      .trim()
+      .slice(0, 200);
+    const nextMaxSvc = Math.min(
+      31,
+      Math.max(1, Math.round(Number(draftMaxSvc) || 7))
+    );
+    const nextMinRest = clampMinRest(draftMinRestShifts);
+
+    const nextSettings: GlobalSettings = {
+      ...draftSettings,
+      graduacoes: normalizedGraduacoes,
+      turnoInicio: nextTurnoInicio,
+      turnoDuracaoHrs: nextTurnoDuracaoHrs,
+      chTurno: nextTurnoDuracaoHrs,
+      chInst: nextChInst,
+      efetivoTiop: nextEfetivoTiop,
+      calLocal: nextCalLocal,
+      calDescricao: nextCalDescricao,
+    };
+
+    setDraftSettings(nextSettings);
+    setDraftMaxSvc(nextMaxSvc);
+    setDraftMinRestShifts(nextMinRest);
+
+    const settingsChanged =
+      (settings.graduacoes || '') !== normalizedGraduacoes ||
+      settings.turnoInicio !== nextTurnoInicio ||
+      settings.turnoDuracaoHrs !== nextTurnoDuracaoHrs ||
+      settings.chTurno !== nextTurnoDuracaoHrs ||
+      settings.chInst !== nextChInst ||
+      settings.efetivoTiop !== nextEfetivoTiop ||
+      settings.calLocal !== nextCalLocal ||
+      settings.calDescricao !== nextCalDescricao;
+
+    const service24hChanged =
+      (service24hConfig.maxSvc ?? 7) !== nextMaxSvc ||
+      (service24hConfig.minRestShifts ?? 2) !== nextMinRest;
+
+    setSavingSection('sistema');
+    setSavedSectionMsg(null);
+    try {
+      if (settingsChanged || !service24hChanged) {
+        await onSaveSettings(nextSettings);
+      }
+      if (service24hChanged) {
+        await onSaveService24h({
+          ...service24hConfig,
+          maxSvc: nextMaxSvc,
+          minRestShifts: nextMinRest,
+        });
+      }
+      setSavedSectionMsg({
+        section: 'sistema',
+        type: 'success',
+        text: 'Parâmetros do sistema atualizados na nuvem.',
+      });
+      setTimeout(() => {
+        setSavedSectionMsg((prev) =>
+          prev?.section === 'sistema' && prev.type === 'success' ? null : prev
+        );
+      }, 3000);
+    } catch (err: unknown) {
+      setSavedSectionMsg({
+        section: 'sistema',
+        type: 'error',
+        text: formatSaveError(err),
+      });
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
   const handleAddNewMember = () => {
     if (!canManageUsers) return;
     setConfirmDelete(false);
@@ -238,8 +373,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       id: `mem-${Date.now()}`,
       legenda: '',
       nomeGuerra: '',
-      grad: '2S',
-      esp: 'BET',
+      grad: '',
+      esp: '',
       ant: nextAnt,
       crtecCode: '',
       active: true,
@@ -916,6 +1051,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       <RosterHistoryCard
         roster={orderedRoster}
         rosterHistory={rosterHistory}
+        graduacoesOptions={graduacoesOptions}
         canManageUsers={canManageUsers}
         onCreateHistoryEntry={onCreateHistoryEntry}
         onDeleteHistoryEntry={onDeleteHistoryEntry}
@@ -1111,7 +1247,287 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
         </div>
       </form>
 
-      {/* 3. Google Agenda */}
+      {/* 3. Sistema */}
+      <form
+        onSubmit={(e) => void handleSaveSistema(e)}
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Sistema</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Listas, limites da escala, horários de turno e parâmetros operacionais do sistema.
+            </p>
+          </div>
+          {isAdmin ? (
+            <button
+              type="submit"
+              disabled={savingSection !== null}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>
+                {savingSection === 'sistema' ? 'Salvando...' : 'Salvar'}
+              </span>
+            </button>
+          ) : (
+            <span className="text-xs text-slate-500">
+              Somente o Escalante pode alterar estes parâmetros.
+            </span>
+          )}
+        </div>
+
+        <div className="p-6 space-y-4">
+          {savedSectionMsg?.section === 'sistema' && (
+            <div
+              className={`p-3 rounded-lg border text-xs font-medium break-words ${
+                savedSectionMsg.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
+              {savedSectionMsg.text}
+            </div>
+          )}
+
+          <fieldset disabled={!isAdmin} className="disabled:opacity-80">
+            <div className="space-y-4 text-xs">
+              {/* Graduações */}
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Graduações
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  placeholder="Informe os valores separados por vírgulas (ex.: CV, CB, 3S, 2S, 1S, SO)"
+                  value={draftSettings.graduacoes || ''}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      graduacoes: e.target.value,
+                    })
+                  }
+                  onBlur={() =>
+                    setDraftSettings((prev) => ({
+                      ...prev,
+                      graduacoes: normalizeGraduacoesInput(
+                        prev.graduacoes || ''
+                      ),
+                    }))
+                  }
+                  className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {draftGraduacoesPreview.length > 0 ? (
+                    <>
+                      Valores reconhecidos ({draftGraduacoesPreview.length}):{' '}
+                      <span className="font-mono text-slate-700">
+                        {draftGraduacoesPreview.join(', ')}
+                      </span>
+                    </>
+                  ) : (
+                    'Opcional — informe separados por vírgulas (espaços são removidos e separadores . ; : | são convertidos automaticamente).'
+                  )}
+                </p>
+              </div>
+
+              {/* Regras de escala e turno */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Quantidade máxima de serviço (mês)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    step={1}
+                    value={draftMaxSvc}
+                    onChange={(e) => {
+                      const v = Math.round(Number(e.target.value));
+                      setDraftMaxSvc(
+                        Number.isFinite(v) ? Math.min(31, Math.max(1, v)) : 1
+                      );
+                    }}
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Limite mensal de serviços por militar na escala.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Folga mínima (turnos)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={maxAllowedMinRest}
+                    step={1}
+                    value={draftMinRestShifts}
+                    onChange={(e) => {
+                      const v = Math.round(Number(e.target.value));
+                      setDraftMinRestShifts(
+                        Number.isFinite(v) ? clampMinRest(v) : 1
+                      );
+                    }}
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                    {draftMinRestShifts *
+                      (Number(draftSettings.turnoDuracaoHrs) || 24)}
+                    h de folga · aceito: 1 a {maxAllowedMinRest}.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Início do turno
+                  </label>
+                  <input
+                    type="time"
+                    value={draftSettings.turnoInicio || '06:30'}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        turnoInicio: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Horário de início do serviço (impressão e Agenda).
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Duração do turno (h)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={48}
+                    step={1}
+                    value={draftSettings.turnoDuracaoHrs}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      const next = Number.isFinite(v)
+                        ? Math.min(48, Math.max(1, v))
+                        : 24;
+                      setDraftSettings({
+                        ...draftSettings,
+                        turnoDuracaoHrs: next,
+                        chTurno: next,
+                      });
+                    }}
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Carga horária por turno e duração dos eventos.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    CH Instrução (h)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={24}
+                    step={0.5}
+                    value={draftSettings.chInst}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setDraftSettings({
+                        ...draftSettings,
+                        chInst: Number.isFinite(v)
+                          ? Math.min(24, Math.max(0, v))
+                          : 0,
+                      });
+                    }}
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Horas somadas por dia de instrução (INST).
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Efetivo TIOP (impressão)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={draftSettings.efetivoTiop}
+                    onChange={(e) => {
+                      const v = Math.round(Number(e.target.value));
+                      setDraftSettings({
+                        ...draftSettings,
+                        efetivoTiop: Number.isFinite(v)
+                          ? Math.min(100, Math.max(1, v))
+                          : 1,
+                      });
+                    }}
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Efetivo total exibido no cabeçalho da escala impressa.
+                  </p>
+                </div>
+              </div>
+
+              {/* Identificação de local / descrição */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Local / OM (Impressão e Agenda)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    placeholder="Ex.: CINDACTA I"
+                    value={draftSettings.calLocal}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        calLocal: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Descrição padrão do serviço (Agenda)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    placeholder="Ex.: Supervisão TIOP"
+                    value={draftSettings.calDescricao}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        calDescricao: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                </div>
+              </div>
+            </div>
+          </fieldset>
+        </div>
+      </form>
+
+      {/* 4. Google Agenda */}
       <form
         onSubmit={(e) => void handleSaveSettingsSection('agenda', e)}
         className="rounded-xl border border-slate-200 bg-white overflow-hidden"
@@ -1353,24 +1769,18 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
         onSave={onSaveService24h}
       />
 
-      {/* 6. Serviço 24h */}
+      {/* 7. Serviço 24h */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200">
           <h2 className="text-base font-semibold text-slate-900">
             Serviço 24h
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Referência da escala de 24h, teto máximo do expediente (22 dias) e limites de serviço.
+            Referência da escala de 24h e teto máximo do expediente (base fixa de 22 dias).
           </p>
         </div>
         <div className="p-6">
-          <Service24hView
-            embedded
-            config={service24hConfig}
-            fixedSupervisorsCount={fixedSupervisorsCount}
-            isAdmin={isAdmin}
-            onSave={onSaveService24h}
-          />
+          <Service24hView embedded config={service24hConfig} />
         </div>
       </section>
 
@@ -1527,14 +1937,41 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 <label className="block font-medium text-slate-700 mb-1">
                   Graduação
                 </label>
-                <input
-                  type="text"
-                  value={editingMember.grad}
-                  onChange={(e) =>
-                    setEditingMember({ ...editingMember, grad: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
-                />
+                {(() => {
+                  const currentGrad = editingMember.grad.trim();
+                  const isCustomGrad =
+                    currentGrad !== '' &&
+                    !graduacoesOptions.includes(currentGrad);
+                  return (
+                    <>
+                      <select
+                        value={currentGrad}
+                        onChange={(e) =>
+                          setEditingMember({
+                            ...editingMember,
+                            grad: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white"
+                      >
+                        <option value="">Sem graduação</option>
+                        {isCustomGrad && (
+                          <option value={currentGrad}>{currentGrad}</option>
+                        )}
+                        {graduacoesOptions.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                      {graduacoesOptions.length === 0 && (
+                        <p className="mt-1 text-[10px] text-slate-500 leading-tight">
+                          Configure em Sistema.
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">

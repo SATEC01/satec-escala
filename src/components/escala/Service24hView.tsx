@@ -1,13 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Save } from 'lucide-react';
+import React from 'react';
 import type { Service24hConfig } from '../../types/escala';
 
 interface Service24hViewProps {
   config: Service24hConfig;
-  fixedSupervisorsCount: number;
-  isAdmin: boolean;
   embedded?: boolean;
-  onSave: (updated: Service24hConfig) => Promise<void>;
 }
 
 const ROWS_24H = [
@@ -27,32 +23,8 @@ function formatHoursPt(val: number): string {
 
 export const Service24hView: React.FC<Service24hViewProps> = ({
   config,
-  fixedSupervisorsCount,
-  isAdmin,
   embedded = false,
-  onSave,
 }) => {
-  const maxAllowedMinRest = Math.max(1, fixedSupervisorsCount - 1);
-  const clampMinRest = (val: number) =>
-    Math.min(maxAllowedMinRest, Math.max(1, Math.round(val || 1)));
-
-  const [maxSvc, setMaxSvc] = useState<number>(config.maxSvc ?? 7);
-  const [minRestShifts, setMinRestShifts] = useState<number>(() =>
-    clampMinRest(config.minRestShifts ?? 2)
-  );
-  const [isSaving, setIsSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
-
-  useEffect(() => {
-    setMaxSvc(config.maxSvc ?? 7);
-    setMinRestShifts(
-      Math.min(
-        maxAllowedMinRest,
-        Math.max(1, Math.round(config.minRestShifts ?? 2))
-      )
-    );
-  }, [config.maxSvc, config.minRestShifts, maxAllowedMinRest]);
-
   // Valores lidos diretamente do card "Carga Horária do Expediente" acima
   const fallbackSegQui = Number.isFinite(Number(config.chSegQui))
     ? Number(config.chSegQui)
@@ -71,31 +43,6 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
     (chSeg + chTer + chQua + chQui) * 4 + monThuDesc[0] + monThuDesc[1];
   const totalSex = chSex * DIAS_SEX;
   const totalExpediente = totalSegQui + totalSex;
-
-  const isDirty =
-    maxSvc !== (config.maxSvc ?? 7) ||
-    minRestShifts !== (config.minRestShifts ?? 2);
-
-  const handleSave = async () => {
-    if (!isAdmin || !isDirty) return;
-    const clampedMinRest = clampMinRest(minRestShifts);
-    if (clampedMinRest !== minRestShifts) {
-      setMinRestShifts(clampedMinRest);
-    }
-    setIsSaving(true);
-    setSavedNotice(false);
-    try {
-      await onSave({
-        ...config,
-        maxSvc,
-        minRestShifts: clampedMinRest,
-      });
-      setSavedNotice(true);
-      setTimeout(() => setSavedNotice(false), 2500);
-    } finally {
-      setIsSaving(false);
-    }
-  };
 
   return (
     <div className={embedded ? 'space-y-5' : 'space-y-6 max-w-xl'}>
@@ -185,171 +132,74 @@ export const Service24hView: React.FC<Service24hViewProps> = ({
           </table>
         </div>
 
-        <div className="space-y-5">
-          {/* Table 2: Carga horária MÁXIMA do expediente (calculada do card acima) */}
-          <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-            <table className="w-full border-collapse text-sm">
-              <thead>
-                <tr className="bg-red-600 text-white">
-                  <th
-                    colSpan={3}
-                    className="py-2.5 px-4 text-center font-bold"
-                  >
-                    Carga horária MÁXIMA do expediente
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr className="border-b border-slate-300">
-                  <td
-                    className="py-2 px-3 border-r border-slate-300 w-32 font-mono tabular-nums text-slate-900"
-                    title={
-                      isMonThuUniform
-                        ? undefined
-                        : `Seg: ${formatHoursPt(chSeg)} · Ter: ${formatHoursPt(
-                            chTer
-                          )} · Qua: ${formatHoursPt(chQua)} · Qui: ${formatHoursPt(
-                            chQui
-                          )}`
-                    }
-                  >
-                    {isMonThuUniform
-                      ? formatHoursPt(chSeg)
-                      : `méd. ${formatHoursPt(totalSegQui / DIAS_SEG_QUI)}`}
-                  </td>
-                  <td className="py-2 px-3 text-slate-800 border-r border-slate-300">
-                    x{DIAS_SEG_QUI} dias (seg-qui)
-                  </td>
-                  <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-900 w-28">
-                    {formatHoursPt(totalSegQui)}
-                  </td>
-                </tr>
+        {/* Table 2: Carga horária MÁXIMA do expediente (calculada do card acima) */}
+        <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+          <table className="w-full border-collapse text-sm">
+            <thead>
+              <tr className="bg-red-600 text-white">
+                <th colSpan={3} className="py-2.5 px-4 text-center font-bold">
+                  Carga horária MÁXIMA do expediente
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="border-b border-slate-300">
+                <td
+                  className="py-2 px-3 border-r border-slate-300 w-32 font-mono tabular-nums text-slate-900"
+                  title={
+                    isMonThuUniform
+                      ? undefined
+                      : `Seg: ${formatHoursPt(chSeg)} · Ter: ${formatHoursPt(
+                          chTer
+                        )} · Qua: ${formatHoursPt(chQua)} · Qui: ${formatHoursPt(
+                          chQui
+                        )}`
+                  }
+                >
+                  {isMonThuUniform
+                    ? formatHoursPt(chSeg)
+                    : `méd. ${formatHoursPt(totalSegQui / DIAS_SEG_QUI)}`}
+                </td>
+                <td className="py-2 px-3 text-slate-800 border-r border-slate-300">
+                  x{DIAS_SEG_QUI} dias (seg-qui)
+                </td>
+                <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-900 w-28">
+                  {formatHoursPt(totalSegQui)}
+                </td>
+              </tr>
 
-                <tr className="border-b border-slate-300">
-                  <td className="py-2 px-3 border-r border-slate-300 font-mono tabular-nums text-slate-900">
-                    {formatHoursPt(chSex)}
-                  </td>
-                  <td className="py-2 px-3 text-slate-800 border-r border-slate-300">
-                    x{DIAS_SEX} dias (sex)
-                  </td>
-                  <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-900">
-                    {formatHoursPt(totalSex)}
-                  </td>
-                </tr>
+              <tr className="border-b border-slate-300">
+                <td className="py-2 px-3 border-r border-slate-300 font-mono tabular-nums text-slate-900">
+                  {formatHoursPt(chSex)}
+                </td>
+                <td className="py-2 px-3 text-slate-800 border-r border-slate-300">
+                  x{DIAS_SEX} dias (sex)
+                </td>
+                <td className="py-2 px-4 text-right font-mono tabular-nums text-slate-900">
+                  {formatHoursPt(totalSex)}
+                </td>
+              </tr>
 
-                <tr>
-                  <td
-                    colSpan={2}
-                    className="py-2.5 px-3 font-bold text-slate-900 border-r border-slate-300"
-                  >
-                    Total ({DIAS_TOTAL_MES} dias)
-                  </td>
-                  <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums bg-red-600 text-white">
-                    {formatHoursPt(totalExpediente)}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500">
-              Calculado com os valores de <strong>Carga Horária do Expediente</strong>{' '}
-              acima (base fixa de {DIAS_TOTAL_MES} dias, sendo {DIAS_SEX}{' '}
-              sextas-feiras).
-            </div>
-          </div>
-
-          {/* Quantidade máxima de serviço */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3.5 flex items-center justify-between gap-4 text-sm">
-            <div>
-              <span className="font-semibold text-slate-900 block">
-                Quantidade máxima de serviço
-              </span>
-              <span className="text-xs text-slate-500">
-                Limite mensal de serviços por militar na construção da escala.
-              </span>
-            </div>
-            {isAdmin ? (
-              <input
-                type="number"
-                min={1}
-                max={31}
-                step={1}
-                value={maxSvc}
-                onChange={(e) => {
-                  const v = Math.round(Number(e.target.value));
-                  setMaxSvc(Number.isFinite(v) ? Math.min(31, Math.max(1, v)) : 1);
-                  setSavedNotice(false);
-                }}
-                onBlur={handleSave}
-                aria-label="Quantidade máxima de serviço"
-                className="w-20 px-2 py-1.5 text-center font-mono font-bold tabular-nums text-sm rounded border border-teal-500 bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 shrink-0"
-              />
-            ) : (
-              <span className="font-mono font-bold tabular-nums text-slate-900 px-3 py-1 bg-slate-100 rounded shrink-0">
-                {maxSvc}
-              </span>
-            )}
-          </div>
-
-          {/* Folga mínima */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3.5 flex items-center justify-between gap-4 text-sm">
-            <div>
-              <span className="font-semibold text-slate-900 block">
-                Folga mínima
-              </span>
-              <span className="text-xs text-slate-500 tabular-nums">
-                Em quantidade de turnos ({minRestShifts * 24}h · aceito: 1 a{' '}
-                {maxAllowedMinRest}).
-              </span>
-            </div>
-            {isAdmin ? (
-              <input
-                type="number"
-                min={1}
-                max={maxAllowedMinRest}
-                step={1}
-                value={minRestShifts}
-                onChange={(e) => {
-                  const v = Math.round(Number(e.target.value));
-                  setMinRestShifts(
-                    Number.isFinite(v) ? clampMinRest(v) : 1
-                  );
-                  setSavedNotice(false);
-                }}
-                onBlur={handleSave}
-                aria-label="Folga mínima em turnos"
-                className="w-20 px-2 py-1.5 text-center font-mono font-bold tabular-nums text-sm rounded border border-teal-500 bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 shrink-0"
-              />
-            ) : (
-              <span className="font-mono font-bold tabular-nums text-slate-900 px-3 py-1 bg-slate-100 rounded shrink-0">
-                {minRestShifts}
-              </span>
-            )}
+              <tr>
+                <td
+                  colSpan={2}
+                  className="py-2.5 px-3 font-bold text-slate-900 border-r border-slate-300"
+                >
+                  Total ({DIAS_TOTAL_MES} dias)
+                </td>
+                <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums bg-red-600 text-white">
+                  {formatHoursPt(totalExpediente)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500">
+            Calculado com os valores de{' '}
+            <strong>Carga Horária do Expediente</strong> acima (base fixa de{' '}
+            {DIAS_TOTAL_MES} dias, sendo {DIAS_SEX} sextas-feiras).
           </div>
         </div>
       </div>
-
-      {isAdmin && (isDirty || isSaving || savedNotice) && (
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-slate-600">
-            {isSaving
-              ? 'Salvando parâmetros...'
-              : savedNotice
-              ? 'Parâmetros salvos na nuvem.'
-              : 'Alterações pendentes.'}
-          </span>
-          {isDirty && (
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={isSaving}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>Salvar</span>
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 };

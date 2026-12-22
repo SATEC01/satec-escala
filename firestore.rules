@@ -143,7 +143,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'escalante', 'escalanteAbrev', 'chTiop', 'chSti', 'chCtr', 'chDt', 'cmte',
-          'omSetor', 'ramal', 'tipoEtapa',
+          'omSetor', 'ramal', 'tipoEtapa', 'graduacoes',
           'efetivoTiop', 'chTurno', 'chExp', 'chInst',
           'agendaConviteId', 'agendaEscalaId', 'calDescricao', 'calLocal',
           'turnoInicio', 'turnoDuracaoHrs', 'agendaEscalaDuracaoHrs',
@@ -159,6 +159,7 @@ service cloud.firestore {
         && (!('omSetor' in data) || (data.omSetor is string && data.omSetor.size() <= 120))
         && (!('ramal' in data) || (data.ramal is string && data.ramal.size() <= 40))
         && (!('tipoEtapa' in data) || (data.tipoEtapa is string && data.tipoEtapa.size() <= 80))
+        && (!('graduacoes' in data) || (data.graduacoes is string && data.graduacoes.size() <= 300))
         && data.efetivoTiop is number && data.efetivoTiop >= 1 && data.efetivoTiop <= 100
         && data.chTurno is number && data.chTurno >= 1 && data.chTurno <= 48
         && data.chExp is number && data.chExp >= 0 && data.chExp <= 24

@@ -42,6 +42,7 @@
         "omSetor": { "type": "string", "maxLength": 120 },
         "ramal": { "type": "string", "maxLength": 40 },
         "tipoEtapa": { "type": "string", "maxLength": 80 },
+        "graduacoes": { "type": "string", "maxLength": 300 },
         "efetivoTiop": { "type": "number" },
         "chTurno": { "type": "number" },
         "chExp": { "type": "number" },

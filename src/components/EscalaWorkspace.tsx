@@ -3502,6 +3502,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 if ((prev.omSetor || '') !== (updated.omSetor || '')) changedFields.push('OM ou Setor');
                 if ((prev.ramal || '') !== (updated.ramal || '')) changedFields.push('Ramal');
                 if ((prev.tipoEtapa || '') !== (updated.tipoEtapa || '')) changedFields.push('Tipo de Etapa');
+                if ((prev.graduacoes || '') !== (updated.graduacoes || '')) changedFields.push('Graduações');
+                if (prev.turnoInicio !== updated.turnoInicio) changedFields.push('Início do turno');
+                if (prev.turnoDuracaoHrs !== updated.turnoDuracaoHrs) changedFields.push('Duração do turno');
+                if (prev.chInst !== updated.chInst) changedFields.push('CH Instrução');
+                if (prev.efetivoTiop !== updated.efetivoTiop) changedFields.push('Efetivo TIOP');
+                if (prev.calLocal !== updated.calLocal) changedFields.push('Local / OM');
+                if (prev.calDescricao !== updated.calDescricao) changedFields.push('Descrição Agenda');
                 if (prev.agendaConviteId !== updated.agendaConviteId) changedFields.push('Agenda Convite');
                 if (prev.agendaEscalaId !== updated.agendaEscalaId) changedFields.push('Agenda Escala');
                 if (JSON.stringify(prev.crtecMap) !== JSON.stringify(updated.crtecMap)) {
@@ -3509,7 +3516,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 }
                 await logChange(
                   'parametros',
-                  `Atualizou parâmetros da unidade/agenda${
+                  `Atualizou parâmetros do sistema/unidade${
                     changedFields.length > 0
                       ? ` (${changedFields.join(', ')})`
                       : ''

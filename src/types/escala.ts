@@ -1,3 +1,24 @@
+export function normalizeGraduacoesInput(raw: string): string {
+  const cleaned = raw
+    .replace(/\s+/g, '')
+    .replace(/[,.;:|]+/g, ',')
+    .replace(/^,+|,+$/g, '');
+  if (!cleaned) return '';
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const item of cleaned.split(',')) {
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    unique.push(item);
+  }
+  return unique.join(',');
+}
+
+export function parseGraduacoesList(raw?: string): string[] {
+  const normalized = normalizeGraduacoesInput(raw || '');
+  return normalized ? normalized.split(',') : [];
+}
+
 export interface CrtecMapEntry {
   tiop: string;
   crtec: string;
@@ -14,6 +35,7 @@ export interface GlobalSettings {
   omSetor: string;
   ramal: string;
   tipoEtapa: string;
+  graduacoes: string;
   efetivoTiop: number;
   chTurno: number;
   chExp: number;
