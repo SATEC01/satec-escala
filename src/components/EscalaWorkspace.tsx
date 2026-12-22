@@ -488,6 +488,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             : 'supervisor';
         return {
           ...m,
+          nomeCompleto: privMap[m.id]?.nomeCompleto || '',
           saram: privMap[m.id]?.saram || '',
           contato: privMap[m.id]?.contato || '',
           email,
@@ -918,6 +919,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           : 'supervisor';
       return {
         ...m,
+        nomeCompleto: privMap[m.id]?.nomeCompleto || '',
         saram: privMap[m.id]?.saram || '',
         contato: privMap[m.id]?.contato || '',
         email,
@@ -1004,6 +1006,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           byId.get(m.id) || byLeg.get(m.legenda.trim().toUpperCase());
         return {
           ...m,
+          nomeCompleto: match?.nomeCompleto || '',
           saram: match?.saram || '',
           contato: match?.contato || '',
           email: match?.email || '',
@@ -3503,6 +3506,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 if ((prev.graduacoes || '') !== (updated.graduacoes || '')) changedFields.push('Graduações');
                 if (prev.turnoInicio !== updated.turnoInicio) changedFields.push('Início do turno');
                 if (prev.turnoDuracaoHrs !== updated.turnoDuracaoHrs) changedFields.push('Duração do turno');
+                if ((prev.adicNoturnoInicio || '22:00') !== (updated.adicNoturnoInicio || '22:00')) changedFields.push('Início Adic. Noturno');
+                if ((prev.adicNoturnoFim || '05:00') !== (updated.adicNoturnoFim || '05:00')) changedFields.push('Término Adic. Noturno');
                 if (prev.chInst !== updated.chInst) changedFields.push('CH Instrução');
                 if (prev.efetivoTiop !== updated.efetivoTiop) changedFields.push('Efetivo TIOP');
                 if (prev.calLocal !== updated.calLocal) changedFields.push('Local / OM');
@@ -3591,6 +3596,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   }
                   if (prevMember.active !== member.active) {
                     changes.push(`Ativo: ${member.active ? 'Sim' : 'Não'}`);
+                  }
+                  if ((prevMember.nomeCompleto || '') !== (member.nomeCompleto || '')) {
+                    changes.push('Nome completo atualizado');
                   }
                   if (prevMember.saram !== member.saram) {
                     changes.push('SARAM atualizado');

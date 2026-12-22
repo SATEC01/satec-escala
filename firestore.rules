@@ -146,7 +146,8 @@ service cloud.firestore {
           'omSetor', 'ramal', 'tipoEtapa', 'graduacoes',
           'efetivoTiop', 'chTurno', 'chExp', 'chInst',
           'agendaConviteId', 'agendaEscalaId', 'calDescricao', 'calLocal',
-          'turnoInicio', 'turnoDuracaoHrs', 'agendaEscalaDuracaoHrs',
+          'turnoInicio', 'turnoDuracaoHrs', 'adicNoturnoInicio', 'adicNoturnoFim',
+          'agendaEscalaDuracaoHrs',
           'crtecMap', 'updatedAt'
         ])
         && data.escalante is string && data.escalante.size() <= 200
@@ -170,6 +171,8 @@ service cloud.firestore {
         && data.calLocal is string && data.calLocal.size() <= 200
         && data.turnoInicio is string && data.turnoInicio.size() <= 10
         && data.turnoDuracaoHrs is number && data.turnoDuracaoHrs >= 1 && data.turnoDuracaoHrs <= 48
+        && (!('adicNoturnoInicio' in data) || (data.adicNoturnoInicio is string && data.adicNoturnoInicio.size() <= 10))
+        && (!('adicNoturnoFim' in data) || (data.adicNoturnoFim is string && data.adicNoturnoFim.size() <= 10))
         && data.agendaEscalaDuracaoHrs is number && data.agendaEscalaDuracaoHrs >= 1 && data.agendaEscalaDuracaoHrs <= 48
         && data.crtecMap is list && data.crtecMap.size() <= 30
         && (data.crtecMap.size() == 0 || data.crtecMap[0] is map)
@@ -196,7 +199,8 @@ service cloud.firestore {
 
     function isValidRosterPrivate(data) {
       return data.keys().hasAll(['saram', 'contato', 'email', 'emailLower', 'updatedAt'])
-        && data.keys().hasOnly(['saram', 'contato', 'email', 'emailLower', 'updatedAt'])
+        && data.keys().hasOnly(['nomeCompleto', 'saram', 'contato', 'email', 'emailLower', 'updatedAt'])
+        && (!('nomeCompleto' in data) || (data.nomeCompleto is string && data.nomeCompleto.size() <= 120))
         && data.saram is string && data.saram.size() <= 30
         && data.contato is string && data.contato.size() <= 60
         && data.email is string && data.email.size() <= 200

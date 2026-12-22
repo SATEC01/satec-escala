@@ -76,6 +76,8 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   calLocal: 'CINDACTA I',
   turnoInicio: '06:30',
   turnoDuracaoHrs: 24,
+  adicNoturnoInicio: '22:00',
+  adicNoturnoFim: '05:00',
   agendaEscalaDuracaoHrs: 1,
   crtecMap: [
     { tiop: 'S', crtec: 'N' },
@@ -319,6 +321,8 @@ export async function fetchGlobalSettings(): Promise<GlobalSettings | null> {
       calLocal: String(d.calLocal || ''),
       turnoInicio: String(d.turnoInicio || '06:30'),
       turnoDuracaoHrs: Number(d.turnoDuracaoHrs ?? 24),
+      adicNoturnoInicio: String(d.adicNoturnoInicio || '22:00'),
+      adicNoturnoFim: String(d.adicNoturnoFim || '05:00'),
       agendaEscalaDuracaoHrs: Number(d.agendaEscalaDuracaoHrs ?? 1),
       crtecMap: Array.isArray(d.crtecMap) ? d.crtecMap : [],
     };
@@ -357,6 +361,8 @@ export async function saveGlobalSettings(
       calLocal: settings.calLocal.slice(0, 200),
       turnoInicio: settings.turnoInicio.slice(0, 10),
       turnoDuracaoHrs: Number(settings.turnoDuracaoHrs),
+      adicNoturnoInicio: (settings.adicNoturnoInicio || '22:00').slice(0, 10),
+      adicNoturnoFim: (settings.adicNoturnoFim || '05:00').slice(0, 10),
       agendaEscalaDuracaoHrs: Number(settings.agendaEscalaDuracaoHrs),
       crtecMap: settings.crtecMap.slice(0, 30),
       updatedAt: serverTimestamp(),
@@ -467,6 +473,7 @@ export async function fetchRosterPrivateAll(): Promise<
       const data = d.data();
       map[d.id] = {
         id: d.id,
+        nomeCompleto: String(data.nomeCompleto || ''),
         saram: String(data.saram || ''),
         contato: String(data.contato || ''),
         email: String(data.email || ''),
@@ -514,13 +521,18 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
       rosterPayload.excluso = isExcluso;
     }
     batch.set(doc(db, 'roster', id), rosterPayload);
-    batch.set(doc(db, 'roster_private', id), {
+    const cleanNomeCompleto = (member.nomeCompleto || '').trim().slice(0, 120);
+    const privatePayload: Record<string, unknown> = {
       saram: member.saram.trim().slice(0, 30),
       contato: member.contato.trim().slice(0, 60),
       email: member.email.trim().slice(0, 200),
       emailLower: emailLower.slice(0, 200),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (cleanNomeCompleto || member.nomeCompleto !== undefined) {
+      privatePayload.nomeCompleto = cleanNomeCompleto;
+    }
+    batch.set(doc(db, 'roster_private', id), privatePayload);
     if (emailLower && /^[^/]+@[^/]+\.[^/]+$/.test(emailLower)) {
       const teamRef = doc(db, 'team_members', emailLower);
       const existingTeam = await getDoc(teamRef);

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { FileText, Printer, Table2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FileText, Moon, Printer, Table2 } from 'lucide-react';
 import type {
   GlobalSettings,
   MonthlySchedule,
@@ -13,6 +13,7 @@ import {
   formatIsoDate,
   getBrazilHolidayName,
   getExpedienteHoursForWeekday,
+  getTodayIsoDate,
   getWeekdayNumber,
   getWeekdayShortPt,
   isRosterMemberActive,
@@ -22,6 +23,10 @@ import {
   MONTH_ABBR_PT,
 } from '../../lib/scheduleEngine';
 import { PrintEtapasSheet } from './PrintEtapasSheet';
+import {
+  PrintAdicionalNoturnoSheet,
+  type NightShiftSignerKey,
+} from './PrintAdicionalNoturnoSheet';
 
 interface PrintViewProps {
   schedule: MonthlySchedule;
@@ -69,9 +74,109 @@ export const PrintView: React.FC<PrintViewProps> = ({
   service24hConfig,
   unavailabilities,
 }) => {
-  const [printDoc, setPrintDoc] = useState<'escala' | 'etapas'>('escala');
+  const [printDoc, setPrintDoc] = useState<
+    'escala' | 'etapas' | 'adicional_noturno'
+  >('escala');
   const [includeAutoObservations, setIncludeAutoObservations] = useState(true);
   const [highlightWeekends, setHighlightWeekends] = useState(false);
+  const [selectedCvMemberId, setSelectedCvMemberId] = useState<string>('');
+  const [nightDocDateIso, setNightDocDateIso] = useState<string>(() =>
+    getTodayIsoDate()
+  );
+  const [nightSignerKey, setNightSignerKey] =
+    useState<NightShiftSignerKey>('chTiop');
+
+  // Identify CV (civil) supervisors who actually pulled duty shifts in this month
+  const cvDutySupervisors = useMemo(() => {
+    const byId = new Map<string, RosterFull>();
+    const byLegenda = new Map<string, RosterFull>();
+
+    for (const m of roster) {
+      byId.set(m.id, m);
+      const leg = m.legenda.trim().toUpperCase();
+      if (!leg) continue;
+      const existing = byLegenda.get(leg);
+      if (
+        !existing ||
+        (isRosterMemberActive(m) && !isRosterMemberActive(existing))
+      ) {
+        byLegenda.set(leg, m);
+      }
+    }
+
+    const daysByMemberId = new Map<string, Set<number>>();
+    const memberById = new Map<string, RosterFull>();
+
+    const recordShift = (
+      day: number,
+      rawLegenda: string,
+      rawMemberId?: string
+    ) => {
+      const leg = (rawLegenda || '').trim().toUpperCase();
+      const member =
+        (rawMemberId ? byId.get(rawMemberId) : undefined) ||
+        (leg ? byLegenda.get(leg) : undefined);
+      if (!member) return;
+      if (member.grad.trim().toUpperCase() !== 'CV') return;
+
+      memberById.set(member.id, member);
+      const set = daysByMemberId.get(member.id) || new Set<number>();
+      set.add(day);
+      daysByMemberId.set(member.id, set);
+    };
+
+    for (const d of schedule.days) {
+      if ((d.turno1 || '').trim() || d.turno1MemberId) {
+        recordShift(d.day, d.turno1, d.turno1MemberId);
+      }
+      if ((d.turno2 || '').trim() || d.turno2MemberId) {
+        recordShift(d.day, d.turno2, d.turno2MemberId);
+      }
+    }
+
+    const list: Array<{ member: RosterFull; shiftDays: number[] }> = [];
+    for (const [id, days] of daysByMemberId.entries()) {
+      if (days.size === 0) continue;
+      const member = memberById.get(id);
+      if (!member) continue;
+      list.push({
+        member,
+        shiftDays: Array.from(days).sort((a, b) => a - b),
+      });
+    }
+
+    list.sort((a, b) => {
+      const antDiff =
+        (Number(a.member.ant) || 999) - (Number(b.member.ant) || 999);
+      if (antDiff !== 0) return antDiff;
+      return a.member.nomeGuerra.localeCompare(b.member.nomeGuerra);
+    });
+
+    return list;
+  }, [roster, schedule.days]);
+
+  useEffect(() => {
+    if (cvDutySupervisors.length === 0) {
+      if (selectedCvMemberId) {
+        setSelectedCvMemberId('');
+      }
+      return;
+    }
+    if (
+      !selectedCvMemberId ||
+      !cvDutySupervisors.some((entry) => entry.member.id === selectedCvMemberId)
+    ) {
+      setSelectedCvMemberId(cvDutySupervisors[0].member.id);
+    }
+  }, [cvDutySupervisors, selectedCvMemberId]);
+
+  const selectedCvEntry = useMemo(
+    () =>
+      cvDutySupervisors.find((entry) => entry.member.id === selectedCvMemberId) ||
+      cvDutySupervisors[0] ||
+      null,
+    [cvDutySupervisors, selectedCvMemberId]
+  );
 
   const activeSupervisors = useMemo(() => {
     return roster
@@ -295,13 +400,19 @@ export const PrintView: React.FC<PrintViewProps> = ({
       {/* Dynamic @page orientation for browser print / PDF export */}
       <style>{`@media print { @page { size: A4 ${
         printDoc === 'etapas' ? 'landscape' : 'portrait'
-      }; margin: ${printDoc === 'etapas' ? '6mm 7mm' : '7mm 8mm'}; } }`}</style>
+      }; margin: ${
+        printDoc === 'etapas'
+          ? '6mm 7mm'
+          : printDoc === 'adicional_noturno'
+          ? '10mm 12mm'
+          : '7mm 8mm'
+      }; } }`}</style>
 
       {/* Screen-only document switcher row (dedicated prominent line) */}
       <div
         role="tablist"
         aria-label="Tipo de documento para impressão"
-        className="no-print grid grid-cols-2 gap-3"
+        className="no-print grid grid-cols-1 sm:grid-cols-3 gap-3"
       >
         <button
           type="button"
@@ -346,6 +457,30 @@ export const PrintView: React.FC<PrintViewProps> = ({
             (A4 Paisagem)
           </span>
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={printDoc === 'adicional_noturno'}
+          onClick={() => setPrintDoc('adicional_noturno')}
+          className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl border text-sm font-semibold transition-all cursor-pointer ${
+            printDoc === 'adicional_noturno'
+              ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
+              : 'bg-white text-slate-700 border-slate-200 hover:border-teal-300 hover:bg-teal-50/40'
+          }`}
+        >
+          <Moon className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Adicional Noturno</span>
+          <span
+            className={`text-[11px] font-normal hidden sm:inline ${
+              printDoc === 'adicional_noturno'
+                ? 'text-teal-100'
+                : 'text-slate-400'
+            }`}
+          >
+            (A4 Retrato)
+          </span>
+        </button>
       </div>
 
       {/* Screen-only toolbar */}
@@ -354,16 +489,20 @@ export const PrintView: React.FC<PrintViewProps> = ({
           <h2 className="text-sm font-semibold text-slate-900">
             {printDoc === 'escala'
               ? 'Escala Oficial — A4 Retrato (página única)'
-              : 'Planilha de Controle de Etapas — A4 Paisagem'}
+              : printDoc === 'etapas'
+              ? 'Planilha de Controle de Etapas — A4 Paisagem'
+              : 'Quadro de Horário de Trabalho Noturno — A4 Retrato'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {printDoc === 'escala'
               ? 'Layout oficial DECEA / CINDACTA I calibrado para caber em uma folha A4 retrato.'
-              : 'Planilha oficial CINDACTA I em A4 paisagem com supervisores escalados no mês (ordem de antiguidade).'}
+              : printDoc === 'etapas'
+              ? 'Planilha oficial CINDACTA I em A4 paisagem com supervisores escalados no mês (ordem de antiguidade).'
+              : 'Relatório de adicional noturno exclusivo para supervisores civis (CV) escalados no mês.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           {printDoc === 'escala' && (
             <>
               <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
@@ -388,10 +527,64 @@ export const PrintView: React.FC<PrintViewProps> = ({
             </>
           )}
 
+          {printDoc === 'adicional_noturno' && selectedCvEntry && (
+            <>
+              {cvDutySupervisors.length > 1 && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                  <span className="font-medium text-slate-600">
+                    Supervisor (CV):
+                  </span>
+                  <select
+                    value={selectedCvEntry.member.id}
+                    onChange={(e) => setSelectedCvMemberId(e.target.value)}
+                    aria-label="Selecionar supervisor civil"
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white font-medium text-slate-800"
+                  >
+                    {cvDutySupervisors.map(({ member, shiftDays }) => (
+                      <option key={member.id} value={member.id}>
+                        {member.nomeCompleto?.trim() || member.nomeGuerra} (
+                        {shiftDays.length} svc)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                <span className="font-medium text-slate-600">Assinatura:</span>
+                <select
+                  value={nightSignerKey}
+                  onChange={(e) =>
+                    setNightSignerKey(e.target.value as NightShiftSignerKey)
+                  }
+                  aria-label="Selecionar assinatura"
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
+                >
+                  <option value="chTiop">Ch TIOP</option>
+                  <option value="chSti">Ch STI</option>
+                  <option value="chCtr">Ch CTR</option>
+                  <option value="chDt">Ch DT</option>
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                <span className="font-medium text-slate-600">Data:</span>
+                <input
+                  type="date"
+                  value={nightDocDateIso}
+                  onChange={(e) => setNightDocDateIso(e.target.value)}
+                  aria-label="Data do documento"
+                  className="px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 bg-white text-slate-800"
+                />
+              </label>
+            </>
+          )}
+
           <button
             type="button"
+            disabled={printDoc === 'adicional_noturno' && !selectedCvEntry}
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Printer className="w-4 h-4" />
             <span>Imprimir / Salvar PDF</span>
@@ -399,12 +592,49 @@ export const PrintView: React.FC<PrintViewProps> = ({
         </div>
       </div>
 
+      {printDoc === 'adicional_noturno' &&
+        selectedCvEntry &&
+        !selectedCvEntry.member.nomeCompleto?.trim() && (
+          <div className="no-print rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+            Dica: o campo <strong>Nome completo</strong> ainda não foi
+            preenchido para{' '}
+            <strong>{selectedCvEntry.member.nomeGuerra}</strong>. Você pode
+            informá-lo em <strong>Configurações → Usuários e Efetivo</strong>{' '}
+            para que o nome completo apareça no relatório.
+          </div>
+        )}
+
       {printDoc === 'etapas' ? (
         <PrintEtapasSheet
           schedule={schedule}
           roster={roster}
           settings={settings}
         />
+      ) : printDoc === 'adicional_noturno' ? (
+        selectedCvEntry ? (
+          <PrintAdicionalNoturnoSheet
+            schedule={schedule}
+            member={selectedCvEntry.member}
+            shiftDays={selectedCvEntry.shiftDays}
+            settings={settings}
+            documentDateIso={nightDocDateIso}
+            signerKey={nightSignerKey}
+          />
+        ) : (
+          <div className="no-print rounded-xl border border-slate-200 bg-white px-6 py-12 text-center space-y-2">
+            <div className="mx-auto w-10 h-10 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center">
+              <Moon className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Não há funcionário civil de serviço neste mês
+            </h3>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Nenhum supervisor com graduação <strong>CV</strong> possui serviço
+              lançado na competência selecionada para gerar o relatório de
+              Adicional Noturno.
+            </p>
+          </div>
+        )
       ) : (
       /* Printable A4 Single-Page Official Sheet */
       <div className="print-only-container w-full max-w-[210mm] mx-auto rounded-xl border border-slate-200 bg-white px-[10mm] py-[7mm] text-black shadow-sm">

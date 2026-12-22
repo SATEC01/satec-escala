@@ -46,6 +46,8 @@ export interface GlobalSettings {
   calLocal: string;
   turnoInicio: string;
   turnoDuracaoHrs: number;
+  adicNoturnoInicio: string;
+  adicNoturnoFim: string;
   agendaEscalaDuracaoHrs: number;
   crtecMap: CrtecMapEntry[];
 }
@@ -68,6 +70,7 @@ export interface RosterMember {
 
 export interface RosterPrivate {
   id: string;
+  nomeCompleto?: string;
   saram: string;
   contato: string;
   email: string;
@@ -75,6 +78,7 @@ export interface RosterPrivate {
 }
 
 export interface RosterFull extends RosterMember {
+  nomeCompleto?: string;
   saram: string;
   contato: string;
   email: string;

@@ -53,6 +53,8 @@
         "calLocal": { "type": "string", "maxLength": 200 },
         "turnoInicio": { "type": "string", "maxLength": 10 },
         "turnoDuracaoHrs": { "type": "number" },
+        "adicNoturnoInicio": { "type": "string", "maxLength": 10 },
+        "adicNoturnoFim": { "type": "string", "maxLength": 10 },
         "agendaEscalaDuracaoHrs": { "type": "number" },
         "crtecMap": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -104,6 +106,7 @@
       "description": "PII-isolated supervisor contact, SARAM, and Gmail address.",
       "type": "object",
       "properties": {
+        "nomeCompleto": { "type": "string", "maxLength": 120 },
         "saram": { "type": "string", "maxLength": 30 },
         "contato": { "type": "string", "maxLength": 60 },
         "email": { "type": "string", "maxLength": 200 },

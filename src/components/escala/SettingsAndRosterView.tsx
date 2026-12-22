@@ -22,6 +22,10 @@ import { Service24hView } from './Service24hView';
 import { ExpedienteWorkloadCard } from './ExpedienteWorkloadCard';
 import { DatabaseBackupCard } from './DatabaseBackupCard';
 import { RosterHistoryCard } from './RosterHistoryCard';
+import {
+  calcNightShiftDurationMinutes,
+  formatDurationShortPt,
+} from './PrintAdicionalNoturnoSheet';
 import type {
   DatabaseRestoreResult,
   RestorableCollectionName,
@@ -279,6 +283,11 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       48,
       Math.max(1, Number(draftSettings.turnoDuracaoHrs) || 24)
     );
+    const nextAdicNoturnoInicio =
+      (draftSettings.adicNoturnoInicio || '22:00').trim().slice(0, 10) ||
+      '22:00';
+    const nextAdicNoturnoFim =
+      (draftSettings.adicNoturnoFim || '05:00').trim().slice(0, 10) || '05:00';
     const nextChInst = Math.min(
       24,
       Math.max(0, Number(draftSettings.chInst) || 0)
@@ -303,6 +312,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       turnoInicio: nextTurnoInicio,
       turnoDuracaoHrs: nextTurnoDuracaoHrs,
       chTurno: nextTurnoDuracaoHrs,
+      adicNoturnoInicio: nextAdicNoturnoInicio,
+      adicNoturnoFim: nextAdicNoturnoFim,
       chInst: nextChInst,
       efetivoTiop: nextEfetivoTiop,
       calLocal: nextCalLocal,
@@ -318,6 +329,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       settings.turnoInicio !== nextTurnoInicio ||
       settings.turnoDuracaoHrs !== nextTurnoDuracaoHrs ||
       settings.chTurno !== nextTurnoDuracaoHrs ||
+      (settings.adicNoturnoInicio || '22:00') !== nextAdicNoturnoInicio ||
+      (settings.adicNoturnoFim || '05:00') !== nextAdicNoturnoFim ||
       settings.chInst !== nextChInst ||
       settings.efetivoTiop !== nextEfetivoTiop ||
       settings.calLocal !== nextCalLocal ||
@@ -1472,6 +1485,58 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 </div>
               </div>
 
+              {/* Adicional Noturno */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Adicional Noturno — Início
+                  </label>
+                  <input
+                    type="time"
+                    value={draftSettings.adicNoturnoInicio || '22:00'}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        adicNoturnoInicio: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Horário inicial contabilizado no relatório noturno.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Adicional Noturno — Término
+                  </label>
+                  <input
+                    type="time"
+                    value={draftSettings.adicNoturnoFim || '05:00'}
+                    onChange={(e) =>
+                      setDraftSettings({
+                        ...draftSettings,
+                        adicNoturnoFim: e.target.value,
+                      })
+                    }
+                    className="w-full px-3 py-2 font-mono tabular-nums rounded-lg border border-slate-200 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                    Duração calculada:{' '}
+                    <span className="font-mono font-semibold text-slate-700">
+                      {formatDurationShortPt(
+                        calcNightShiftDurationMinutes(
+                          draftSettings.adicNoturnoInicio || '22:00',
+                          draftSettings.adicNoturnoFim || '05:00'
+                        )
+                      )}
+                    </span>{' '}
+                    por serviço.
+                  </p>
+                </div>
+              </div>
+
               {/* Identificação de local / descrição */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
                 <div>
@@ -2013,6 +2078,25 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Nome completo
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                placeholder="Ex.: SAMUEL BARROS PEREIRA (usado no relatório de Adicional Noturno)"
+                value={editingMember.nomeCompleto || ''}
+                onChange={(e) =>
+                  setEditingMember({
+                    ...editingMember,
+                    nomeCompleto: e.target.value,
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200"
+              />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
