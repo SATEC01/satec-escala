@@ -142,7 +142,8 @@ service cloud.firestore {
           'crtecMap', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'escalante', 'escalanteAbrev', 'chTiop', 'chSti', 'chDt', 'cmte',
+          'escalante', 'escalanteAbrev', 'chTiop', 'chSti', 'chCtr', 'chDt', 'cmte',
+          'omSetor', 'ramal', 'tipoEtapa',
           'efetivoTiop', 'chTurno', 'chExp', 'chInst',
           'agendaConviteId', 'agendaEscalaId', 'calDescricao', 'calLocal',
           'turnoInicio', 'turnoDuracaoHrs', 'agendaEscalaDuracaoHrs',
@@ -152,8 +153,12 @@ service cloud.firestore {
         && data.escalanteAbrev is string && data.escalanteAbrev.size() <= 120
         && data.chTiop is string && data.chTiop.size() <= 200
         && data.chSti is string && data.chSti.size() <= 200
+        && (!('chCtr' in data) || (data.chCtr is string && data.chCtr.size() <= 200))
         && data.chDt is string && data.chDt.size() <= 200
         && data.cmte is string && data.cmte.size() <= 200
+        && (!('omSetor' in data) || (data.omSetor is string && data.omSetor.size() <= 120))
+        && (!('ramal' in data) || (data.ramal is string && data.ramal.size() <= 40))
+        && (!('tipoEtapa' in data) || (data.tipoEtapa is string && data.tipoEtapa.size() <= 80))
         && data.efetivoTiop is number && data.efetivoTiop >= 1 && data.efetivoTiop <= 100
         && data.chTurno is number && data.chTurno >= 1 && data.chTurno <= 48
         && data.chExp is number && data.chExp >= 0 && data.chExp <= 24

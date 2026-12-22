@@ -8,8 +8,12 @@ export interface GlobalSettings {
   escalanteAbrev: string;
   chTiop: string;
   chSti: string;
+  chCtr: string;
   chDt: string;
   cmte: string;
+  omSetor: string;
+  ramal: string;
+  tipoEtapa: string;
   efetivoTiop: number;
   chTurno: number;
   chExp: number;

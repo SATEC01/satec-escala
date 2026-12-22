@@ -115,6 +115,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   >(null);
   const [savedSectionMsg, setSavedSectionMsg] = useState<{
     section: 'unidade' | 'agenda' | 'crtec';
+    type: 'success' | 'error';
     text: string;
   } | null>(null);
 
@@ -208,12 +209,18 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     };
     try {
       await onSaveSettings(draftSettings);
-      setSavedSectionMsg({ section, text: messages[section] });
+      setSavedSectionMsg({ section, type: 'success', text: messages[section] });
       setTimeout(() => {
         setSavedSectionMsg((prev) =>
-          prev?.section === section ? null : prev
+          prev?.section === section && prev.type === 'success' ? null : prev
         );
       }, 3000);
+    } catch (err: unknown) {
+      setSavedSectionMsg({
+        section,
+        type: 'error',
+        text: formatSaveError(err),
+      });
     } finally {
       setSavingSection(null);
     }
@@ -948,15 +955,22 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
         <div className="p-6 space-y-4">
           {savedSectionMsg?.section === 'unidade' && (
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+            <div
+              className={`p-3 rounded-lg border text-xs font-medium break-words ${
+                savedSectionMsg.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
               {savedSectionMsg.text}
             </div>
           )}
 
           <fieldset
             disabled={!isAdmin}
-            className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs disabled:opacity-80"
+            className="disabled:opacity-80"
           >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div>
               <label className="block font-medium text-slate-700 mb-1">
                 Escalante (Assinatura)
@@ -998,6 +1012,19 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
             </div>
             <div>
               <label className="block font-medium text-slate-700 mb-1">
+                Ch CTR
+              </label>
+              <input
+                type="text"
+                value={draftSettings.chCtr || ''}
+                onChange={(e) =>
+                  setDraftSettings({ ...draftSettings, chCtr: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
                 Ch DT
               </label>
               <input
@@ -1009,7 +1036,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
               />
             </div>
-            <div className="md:col-span-2">
+            <div>
               <label className="block font-medium text-slate-700 mb-1">
                 Comandante do CINDACTA I
               </label>
@@ -1021,6 +1048,64 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
               />
+            </div>
+
+            <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  OM ou Setor
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  placeholder="Ex.: CRTEC I / TIOP"
+                  value={draftSettings.omSetor || ''}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      omSetor: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Ramal
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  placeholder="Ex.: 8346"
+                  value={draftSettings.ramal || ''}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      ramal: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Tipo de Etapa
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="Ex.: Mensal (10x)"
+                  value={draftSettings.tipoEtapa || ''}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      tipoEtapa: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+                />
+              </div>
+            </div>
             </div>
           </fieldset>
         </div>
@@ -1060,7 +1145,13 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
         <div className="p-6 space-y-4">
           {savedSectionMsg?.section === 'agenda' && (
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+            <div
+              className={`p-3 rounded-lg border text-xs font-medium break-words ${
+                savedSectionMsg.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
               {savedSectionMsg.text}
             </div>
           )}
@@ -1157,7 +1248,13 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
         <div className="p-6 space-y-4">
           {savedSectionMsg?.section === 'crtec' && (
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+            <div
+              className={`p-3 rounded-lg border text-xs font-medium break-words ${
+                savedSectionMsg.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
               {savedSectionMsg.text}
             </div>
           )}

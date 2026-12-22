@@ -21,6 +21,7 @@ import {
   matchesUnavailabilityMember,
   MONTH_ABBR_PT,
 } from '../../lib/scheduleEngine';
+import { PrintEtapasSheet } from './PrintEtapasSheet';
 
 interface PrintViewProps {
   schedule: MonthlySchedule;
@@ -68,6 +69,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
   service24hConfig,
   unavailabilities,
 }) => {
+  const [printDoc, setPrintDoc] = useState<'escala' | 'etapas'>('escala');
   const [includeAutoObservations, setIncludeAutoObservations] = useState(true);
   const [highlightWeekends, setHighlightWeekends] = useState(false);
 
@@ -270,38 +272,85 @@ export const PrintView: React.FC<PrintViewProps> = ({
 
   return (
     <div className="space-y-4 print:space-y-0">
+      {/* Dynamic @page orientation for browser print / PDF export */}
+      <style>{`@media print { @page { size: A4 ${
+        printDoc === 'etapas' ? 'landscape' : 'portrait'
+      }; margin: ${printDoc === 'etapas' ? '6mm 7mm' : '7mm 8mm'}; } }`}</style>
+
       {/* Screen-only toolbar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900">
-            Visualização oficial para impressão / PDF (A4 — página única)
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Layout oficial DECEA / CINDACTA I calibrado para caber exatamente em
-            uma folha A4 retrato.
-          </p>
+        <div className="flex flex-wrap items-center gap-4">
+          <div
+            role="tablist"
+            aria-label="Tipo de documento para impressão"
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={printDoc === 'escala'}
+              onClick={() => setPrintDoc('escala')}
+              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                printDoc === 'escala'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Escala
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={printDoc === 'etapas'}
+              onClick={() => setPrintDoc('etapas')}
+              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                printDoc === 'etapas'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Etapas
+            </button>
+          </div>
+
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              {printDoc === 'escala'
+                ? 'Escala Oficial — A4 Retrato (página única)'
+                : 'Planilha de Controle de Etapas — A4 Paisagem'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {printDoc === 'escala'
+                ? 'Layout oficial DECEA / CINDACTA I calibrado para caber em uma folha A4 retrato.'
+                : 'Planilha oficial CINDACTA I em A4 paisagem com supervisores escalados no mês (ordem de antiguidade).'}
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-4">
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={includeAutoObservations}
-              onChange={(e) => setIncludeAutoObservations(e.target.checked)}
-              className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-            />
-            <span>Afastamentos nas Observações</span>
-          </label>
+          {printDoc === 'escala' && (
+            <>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeAutoObservations}
+                  onChange={(e) => setIncludeAutoObservations(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span>Afastamentos nas Observações</span>
+              </label>
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={highlightWeekends}
-              onChange={(e) => setHighlightWeekends(e.target.checked)}
-              className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
-            />
-            <span>Destacar FDS/Feriados</span>
-          </label>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={highlightWeekends}
+                  onChange={(e) => setHighlightWeekends(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span>Destacar FDS/Feriados</span>
+              </label>
+            </>
+          )}
 
           <button
             type="button"
@@ -314,7 +363,14 @@ export const PrintView: React.FC<PrintViewProps> = ({
         </div>
       </div>
 
-      {/* Printable A4 Single-Page Official Sheet */}
+      {printDoc === 'etapas' ? (
+        <PrintEtapasSheet
+          schedule={schedule}
+          roster={roster}
+          settings={settings}
+        />
+      ) : (
+      /* Printable A4 Single-Page Official Sheet */
       <div className="print-only-container w-full max-w-[210mm] mx-auto rounded-xl border border-slate-200 bg-white px-[10mm] py-[7mm] text-black shadow-sm">
         {/* Institutional Header */}
         <div className="flex flex-col items-center text-center leading-tight mb-2.5">
@@ -658,6 +714,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
           </tbody>
         </table>
       </div>
+      )}
     </div>
   );
 };

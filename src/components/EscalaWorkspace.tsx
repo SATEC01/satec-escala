@@ -3496,8 +3496,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 if (prev.escalante !== updated.escalante) changedFields.push('Escalante');
                 if (prev.chTiop !== updated.chTiop) changedFields.push('Ch TIOP');
                 if (prev.chSti !== updated.chSti) changedFields.push('Ch STI');
+                if ((prev.chCtr || '') !== (updated.chCtr || '')) changedFields.push('Ch CTR');
                 if (prev.chDt !== updated.chDt) changedFields.push('Ch DT');
                 if (prev.cmte !== updated.cmte) changedFields.push('Cmte');
+                if ((prev.omSetor || '') !== (updated.omSetor || '')) changedFields.push('OM ou Setor');
+                if ((prev.ramal || '') !== (updated.ramal || '')) changedFields.push('Ramal');
+                if ((prev.tipoEtapa || '') !== (updated.tipoEtapa || '')) changedFields.push('Tipo de Etapa');
                 if (prev.agendaConviteId !== updated.agendaConviteId) changedFields.push('Agenda Convite');
                 if (prev.agendaEscalaId !== updated.agendaEscalaId) changedFields.push('Agenda Escala');
                 if (JSON.stringify(prev.crtecMap) !== JSON.stringify(updated.crtecMap)) {
