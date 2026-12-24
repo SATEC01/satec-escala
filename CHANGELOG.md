@@ -1,4 +1,4 @@
-# Changelog — Escala TIOP BSB
+# Changelog — Escala SATEC
 
 Todas as alterações relevantes do projeto são documentadas neste arquivo, seguindo o padrão [Semantic Versioning](https://semver.org/lang/pt-BR/) (`MAJOR.MINOR.PATCH`):
 

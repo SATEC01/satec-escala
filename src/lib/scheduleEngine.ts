@@ -733,13 +733,13 @@ export function buildIcsFileContent(
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Escala TIOP//CINDACTA I//PT-BR',
+    'PRODID:-//Escala SATEC//PT-BR',
     'CALSCALE:GREGORIAN',
   ];
 
   for (const ev of events) {
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${ev.id}@escala-tiop`);
+    lines.push(`UID:${ev.id}@escala-satec`);
     lines.push(`DTSTART;VALUE=DATE:${formatIcsDate(ev.startDate)}`);
     lines.push(`DTEND;VALUE=DATE:${formatIcsDate(ev.endDate)}`);
     lines.push(`SUMMARY:${ev.summary}`);
@@ -770,6 +770,12 @@ export function sanitizeRosterSnapshot(roster: RosterMember[]): RosterMember[] {
       sup: m.sup !== false,
       fixo: m.fixo !== false,
       excluso: Boolean(m.excluso),
+      efetivo:
+        m.efetivo === 'tel'
+          ? ('tel' as const)
+          : m.efetivo === ''
+          ? ('' as const)
+          : ('iop' as const),
     }))
     .sort((a, b) => a.ant - b.ant);
 }

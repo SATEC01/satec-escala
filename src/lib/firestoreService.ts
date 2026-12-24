@@ -46,23 +46,24 @@ import type {
   UnavailabilitySituation,
   UserRoleInfo,
 } from '../types/escala';
-import { normalizeGraduacoesInput } from '../types/escala';
+import {
+  normalizeEfetivo,
+  normalizeGraduacoesInput,
+} from '../types/escala';
 import {
   applyPatchToRosterMember,
-  buildEmptyMonthDays,
-  getDaysInMonth,
   sanitizeRosterSnapshot,
 } from './scheduleEngine';
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
-  escalante: 'Walter Robynson de Jesus Sobrinho - SO QSS BET',
-  escalanteAbrev: 'SO BET Robynson',
-  chTiop: 'Diego Fernandes Marques - 1º Ten QOENG ELN',
-  chSti: 'Leandro Moura Alves - Maj ELN',
+  escalante: '',
+  escalanteAbrev: '',
+  chTiop: '',
+  chSti: '',
   chCtr: '',
-  chDt: 'André Luiz Mendes - Ten Cel QOECOM',
-  cmte: 'Leonardo Machado Guimarães - Cel QOAV',
-  omSetor: '',
+  chDt: '',
+  cmte: '',
+  omSetor: 'SATEC',
   ramal: '',
   tipoEtapa: 'Mensal (10x)',
   graduacoes: '',
@@ -70,142 +71,17 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   chTurno: 24,
   chExp: 4.5,
   chInst: 4.5,
-  agendaConviteId: 'diq8fqutah2k969euf7kdcbjfo@group.calendar.google.com',
-  agendaEscalaId: 'bjmfrjn6a45ctgum0bpc3cslik@group.calendar.google.com',
-  calDescricao: 'Supervisão TIOP',
-  calLocal: 'CINDACTA I',
+  agendaConviteId: '',
+  agendaEscalaId: '',
+  calDescricao: 'Escala SATEC',
+  calLocal: '',
   turnoInicio: '06:30',
   turnoDuracaoHrs: 24,
   adicNoturnoInicio: '22:00',
   adicNoturnoFim: '05:00',
   agendaEscalaDuracaoHrs: 1,
-  crtecMap: [
-    { tiop: 'S', crtec: 'N' },
-    { tiop: 'G', crtec: 'U' },
-  ],
+  crtecMap: [],
 };
-
-export const DEFAULT_INITIAL_ROSTER: Array<{
-  id: string;
-  legenda: string;
-  nomeGuerra: string;
-  grad: string;
-  esp: string;
-  ant: number;
-  crtecCode: string;
-  saram: string;
-  contato: string;
-  email: string;
-}> = [
-  {
-    id: 'mem-r',
-    legenda: 'R',
-    nomeGuerra: 'Robynson',
-    grad: 'SO',
-    esp: 'BET',
-    ant: 1,
-    crtecCode: 'R',
-    saram: '304570-6',
-    contato: '99988-4332',
-    email: 'walter@robynson.com',
-  },
-  {
-    id: 'mem-s',
-    legenda: 'S',
-    nomeGuerra: 'Sabrina',
-    grad: 'SO',
-    esp: 'BET',
-    ant: 2,
-    crtecCode: 'S',
-    saram: '396260-1',
-    contato: '2194-8363 / 98163-0920',
-    email: 'sabrina.bastos@gmail.com',
-  },
-  {
-    id: 'mem-l',
-    legenda: 'L',
-    nomeGuerra: 'Leandro',
-    grad: '1S',
-    esp: 'BET',
-    ant: 3,
-    crtecCode: 'L',
-    saram: '441158-7',
-    contato: '84 99191-1414',
-    email: 'leandro.87dias@gmail.com',
-  },
-  {
-    id: 'mem-i',
-    legenda: 'I',
-    nomeGuerra: 'Richard',
-    grad: '1S',
-    esp: 'BCO',
-    ant: 6,
-    crtecCode: 'I',
-    saram: '615692-4',
-    contato: '98133-7132',
-    email: 'rick007ster@gmail.com',
-  },
-  {
-    id: 'mem-g',
-    legenda: 'G',
-    nomeGuerra: 'Aguinaldo',
-    grad: '2S',
-    esp: 'SIN',
-    ant: 7,
-    crtecCode: 'G',
-    saram: '329427-7',
-    contato: '98432-2482',
-    email: 'aguinaldoans@gmail.com',
-  },
-  {
-    id: 'mem-j',
-    legenda: 'J',
-    nomeGuerra: 'Juliana Almeida',
-    grad: '2S',
-    esp: 'BET',
-    ant: 8,
-    crtecCode: 'J',
-    saram: '657695-8',
-    contato: '99502-0879',
-    email: 'julianalmeida15@gmail.com',
-  },
-  {
-    id: 'mem-u',
-    legenda: 'U',
-    nomeGuerra: 'Júlio',
-    grad: '2S',
-    esp: 'BET',
-    ant: 9,
-    crtecCode: 'U',
-    saram: '',
-    contato: '',
-    email: '',
-  },
-  {
-    id: 'mem-t',
-    legenda: 'T',
-    nomeGuerra: 'Tuasco',
-    grad: '2S',
-    esp: 'BET',
-    ant: 10,
-    crtecCode: 'T',
-    saram: '680540-0',
-    contato: '99556-3263',
-    email: 'tuasco232@gmail.com',
-  },
-  {
-    id: 'mem-c',
-    legenda: 'C',
-    nomeGuerra: 'Anna Carolina',
-    grad: '3S',
-    esp: 'BCO',
-    ant: 11,
-    crtecCode: 'C',
-    saram: '696564-4',
-    contato: '99891-8182',
-    email: 'annascordeiro@gmail.com',
-  },
-];
 
 export async function resolveUserRole(
   uid: string,
@@ -372,14 +248,57 @@ export async function saveGlobalSettings(
   }
 }
 
+let lastMissingEfetivoIds: string[] = [];
+
+export function getLastMissingEfetivoIds(): string[] {
+  return [...lastMissingEfetivoIds];
+}
+
+export async function backfillMissingEfetivoToIop(
+  memberIds: string[]
+): Promise<number> {
+  const cleanIds = Array.from(
+    new Set(
+      memberIds
+        .map((id) => id.replace(/[^a-zA-Z0-9_-]/g, ''))
+        .filter((id) => id.length > 0 && id.length <= 128)
+    )
+  );
+  if (cleanIds.length === 0) return 0;
+  try {
+    const batch = writeBatch(db);
+    for (const id of cleanIds) {
+      batch.update(doc(db, 'roster', id), {
+        efetivo: 'iop',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    lastMissingEfetivoIds = lastMissingEfetivoIds.filter(
+      (id) => !cleanIds.includes(id)
+    );
+    return cleanIds.length;
+  } catch (err) {
+    console.warn(
+      'Não foi possível gravar o preenchimento automático de efetivo="iop":',
+      err instanceof Error ? err.message : err
+    );
+    return 0;
+  }
+}
+
 export async function fetchRosterPublic(): Promise<RosterMember[]> {
   const path = 'roster';
   try {
     const q = query(collection(db, 'roster'), limit(100));
     const snap = await getDocs(q);
-    return snap.docs
+    const missingEfetivo: string[] = [];
+    const members = snap.docs
       .map((d) => {
         const data = d.data();
+        if (data.efetivo === undefined || data.efetivo === null) {
+          missingEfetivo.push(d.id);
+        }
         return {
           id: d.id,
           legenda: String(data.legenda || ''),
@@ -396,9 +315,12 @@ export async function fetchRosterPublic(): Promise<RosterMember[]> {
           fixo: data.fixo !== undefined ? Boolean(data.fixo) : true,
           admin: Boolean(data.admin),
           excluso: Boolean(data.excluso),
+          efetivo: normalizeEfetivo(data.efetivo, 'iop'),
         };
       })
       .sort((a, b) => a.ant - b.ant);
+    lastMissingEfetivoIds = missingEfetivo;
+    return members;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -496,6 +418,7 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
   const resolvedRole: 'admin' | 'supervisor' =
     member.role === 'admin' ? 'admin' : 'supervisor';
   const resolvedSup = member.sup !== false;
+  const resolvedEfetivo = normalizeEfetivo(member.efetivo);
   const cleanLegenda = member.legenda
     .replace(/[^a-zA-Z]/g, '')
     .toUpperCase()
@@ -515,6 +438,7 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
       sup: resolvedSup,
       fixo: Boolean(member.fixo),
       admin: resolvedAdmin,
+      efetivo: resolvedEfetivo,
       updatedAt: serverTimestamp(),
     };
     if (includeExclusoField) {
@@ -622,85 +546,20 @@ export async function saveRosterOrder(
   }
 }
 
-export async function seedInitialTIOPWorkspace(
-  adminEmail: string
-): Promise<void> {
+export async function initializeCleanWorkspace(): Promise<void> {
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'settings', 'global'), {
       ...DEFAULT_GLOBAL_SETTINGS,
       updatedAt: serverTimestamp(),
     });
-
-    for (const m of DEFAULT_INITIAL_ROSTER) {
-      const emailLower = m.email.trim().toLowerCase();
-      const initialAdmin = isBootstrapAdminEmail(emailLower);
-      const initialRole: 'admin' | 'supervisor' =
-        initialAdmin || m.legenda === 'R' ? 'admin' : 'supervisor';
-      batch.set(doc(db, 'roster', m.id), {
-        legenda: m.legenda,
-        nomeGuerra: m.nomeGuerra,
-        grad: m.grad,
-        esp: m.esp,
-        ant: m.ant,
-        crtecCode: m.crtecCode,
-        active: true,
-        role: initialRole,
-        sup: true,
-        fixo: true,
-        admin: initialAdmin,
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'roster_private', m.id), {
-        saram: m.saram,
-        contato: m.contato,
-        email: m.email,
-        emailLower,
-        updatedAt: serverTimestamp(),
-      });
-
-      if (emailLower && /^[^/]+@[^/]+\.[^/]+$/.test(emailLower)) {
-        batch.set(doc(db, 'team_members', emailLower), {
-          emailLower,
-          legenda: m.legenda,
-          role: initialRole,
-          active: true,
-          admin: initialAdmin,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-
-    // Create January 2027 skeleton matching Escala_2027.01
-    const monthKey = '2027-01';
-    const daysInMonth = getDaysInMonth(2027, 1);
-    batch.set(doc(db, 'months', monthKey), {
-      monthKey,
-      year: 2027,
-      month: 1,
-      daysInMonth,
-      status: 'draft',
-      days: buildEmptyMonthDays(daysInMonth),
-      quotas: DEFAULT_INITIAL_ROSTER.map((m, idx) => ({
-        legenda: m.legenda,
-        targetShifts: idx < 4 ? 4 : 3,
-        restrictionNote: '',
-        unavailableDays: [],
-      })),
-      hasOriginalSnapshot: false,
-      originalDays: [],
-      notes: '',
-      baseShifts: DEFAULT_SERVICE_24H.maxSvc,
-      unavailPerShift: 5,
+    batch.set(doc(db, 'service_24h', 'global'), {
+      ...DEFAULT_SERVICE_24H,
       updatedAt: serverTimestamp(),
-      updatedBy: adminEmail.slice(0, 200),
     });
-
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'seed_initial_tiop');
+    handleFirestoreError(err, OperationType.WRITE, 'initialize_clean_workspace');
   }
 }
 
@@ -1378,7 +1237,7 @@ export async function enqueueNotification(payload: {
     await setDoc(doc(db, 'notifications_queue', cleanId), {
       type: payload.type.trim().slice(0, 60) || 'custom',
       targetLegendas: cleanTargets,
-      title: payload.title.trim().slice(0, 120) || 'Escala TIOP',
+      title: payload.title.trim().slice(0, 120) || 'Escala SATEC',
       body: payload.body.trim().slice(0, 500),
       url: (payload.url || '/?tab=inicio').trim().slice(0, 200),
       tab: (payload.tab || 'inicio').trim().slice(0, 40),

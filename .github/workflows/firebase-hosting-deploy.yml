@@ -1,4 +1,4 @@
-name: Deploy Escala TIOP to Firebase Hosting
+name: Deploy Escala SATEC to Firebase Hosting
 
 on:
   push:
@@ -28,4 +28,4 @@ jobs:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           channelId: live
-          projectId: gen-lang-client-0816919895
+          projectId: coherent-reason-28f9p

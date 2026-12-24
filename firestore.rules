@@ -58,19 +58,19 @@ service cloud.firestore {
     }
 
     function isMasterUser() {
-      return isEmailVerified() && request.auth.token.email.lower() == 'tiopbsb@gmail.com';
+      return isEmailVerified() && request.auth.token.email.lower() == 'satec.tel.dt@gmail.com';
     }
 
     function isSuperAdmin() {
       return isEmailVerified() && (
-        request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
+        request.auth.token.email.lower() == 'satec.tel.dt@gmail.com' ||
         isTeamMemberSuperAdmin()
       );
     }
 
     function isAdmin() {
       return isEmailVerified() && (
-        request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
+        request.auth.token.email.lower() == 'satec.tel.dt@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         isTeamMemberAdmin()
       );
@@ -78,7 +78,7 @@ service cloud.firestore {
 
     function isAuthorizedMember() {
       return isEmailVerified() && (
-        request.auth.token.email.lower() == 'tiopbsb@gmail.com' ||
+        request.auth.token.email.lower() == 'satec.tel.dt@gmail.com' ||
         isActiveTeamMember() ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -181,7 +181,7 @@ service cloud.firestore {
 
     function isValidRosterMember(data) {
       return data.keys().hasAll(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'role', 'sup', 'fixo', 'admin', 'excluso', 'updatedAt'])
+        && data.keys().hasOnly(['legenda', 'nomeGuerra', 'grad', 'esp', 'ant', 'crtecCode', 'active', 'role', 'sup', 'fixo', 'admin', 'excluso', 'efetivo', 'updatedAt'])
         && data.legenda is string && data.legenda.size() <= 1 && data.legenda.matches('^[A-Z]?$')
         && data.nomeGuerra is string && data.nomeGuerra.size() >= 1 && data.nomeGuerra.size() <= 80
         && data.grad is string && data.grad.size() <= 20
@@ -194,6 +194,7 @@ service cloud.firestore {
         && (!('fixo' in data) || data.fixo is bool)
         && (!('admin' in data) || data.admin is bool)
         && (!('excluso' in data) || data.excluso is bool)
+        && (!('efetivo' in data) || (data.efetivo is string && (data.efetivo in ['iop', 'tel'] || (data.efetivo == '' && (data.get('sup', true) == false || data.get('excluso', false) == true)))))
         && data.updatedAt is timestamp;
     }
 
@@ -534,7 +535,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidEmailKey(emailLower) && isSuperAdmin()
-        && emailLower != 'tiopbsb@gmail.com';
+        && emailLower != 'satec.tel.dt@gmail.com';
     }
 
     match /settings/{configId} {

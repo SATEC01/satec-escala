@@ -1,6 +1,6 @@
 {
-  "name": "Escala TIOP — Gestão de Escala de Serviço",
-  "description": "Sistema de gestão de escala de serviço 24h da Supervisão TIOP: quantitativo, indisponibilidades, escala mensal, CRTEC, impressão e Google Calendar.",
+  "name": "Escala SATEC — Gestão de Escala de Serviço",
+  "description": "Sistema independente de gestão de escala de serviço 24h da SATEC: quantitativo, indisponibilidades, escala mensal, CRTEC, impressão e Google Calendar.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

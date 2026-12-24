@@ -20,11 +20,11 @@ self.addEventListener('push', (event) => {
   const notification = payload.notification || {};
 
   const title =
-    data.title || notification.title || 'Escala TIOP';
+    data.title || notification.title || 'Escala SATEC';
   const body =
-    data.body || notification.body || 'Você tem um novo aviso na Escala TIOP.';
+    data.body || notification.body || 'Você tem um novo aviso na Escala SATEC.';
   const url = data.url || '/';
-  const tag = data.tag || 'escala-tiop-notice';
+  const tag = data.tag || 'escala-satec-notice';
 
   const options = {
     body,

@@ -40,6 +40,7 @@ import type {
   UnavailabilitySituation,
   UserRoleInfo,
 } from '../types/escala';
+import { formatEfetivoLabel, normalizeEfetivo } from '../types/escala';
 import {
   isAiStudioConsoleEnvironment,
   isBootstrapAdminEmail,
@@ -50,6 +51,7 @@ import {
   acknowledgePermuta,
   applyPermutaToMonthDays,
   archiveRosterMember,
+  backfillMissingEfetivoToIop,
   confirmUnavailabilitySituation,
   createPermuta,
   createRosterHistoryEntry,
@@ -74,6 +76,7 @@ import {
   fetchService24hConfig,
   fetchTeamMembersRoles,
   fetchUnavailabilities,
+  getLastMissingEfetivoIds,
   pruneExpiredAuditLogs,
   recordAuditLog,
   resolveUserRole,
@@ -82,7 +85,7 @@ import {
   saveRosterMemberFull,
   saveRosterOrder,
   saveService24hConfig,
-  seedInitialTIOPWorkspace,
+  initializeCleanWorkspace,
   updatePermutaRecord,
   updateUnavailability,
   type AdminCollectionRecord,
@@ -496,8 +499,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           sup: m.sup !== undefined ? Boolean(m.sup) : true,
           fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
           admin: resolvedMemberAdmin,
+          efetivo: normalizeEfetivo(m.efetivo, 'iop'),
         };
       });
+
+      if (resolved.isSuperAdmin) {
+        const missingEfetivoIds = getLastMissingEfetivoIds();
+        if (missingEfetivoIds.length > 0) {
+          void backfillMissingEfetivoToIop(missingEfetivoIds);
+        }
+      }
 
       // Auto-sync scheduled temporal history entries whose effectiveDate <= today
       let effectiveRosterPublic = loadedRoster;
@@ -927,6 +938,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         sup: m.sup !== undefined ? Boolean(m.sup) : true,
         fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
         admin: resolvedMemberAdmin,
+        efetivo: normalizeEfetivo(m.efetivo, 'iop'),
       };
     });
     setRosterFull(builtRosterFull);
@@ -1015,6 +1027,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
           admin:
             m.admin !== undefined ? m.admin : Boolean(match?.admin),
+          efetivo: normalizeEfetivo(
+            m.efetivo !== undefined ? m.efetivo : match?.efetivo,
+            'iop'
+          ),
         };
       });
     },
@@ -1167,8 +1183,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     setIsSeeding(true);
     setSeedError(null);
     try {
-      await seedInitialTIOPWorkspace(user.email || '');
-      await logChange('sistema', 'Inicializou a base de dados do sistema Escala TIOP.');
+      await initializeCleanWorkspace();
+      await logChange('sistema', 'Inicializou a base limpa do sistema Escala SATEC.');
       await loadWorkspaceData();
     } catch (err: unknown) {
       const msg =
@@ -2109,7 +2125,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         id: `permuta_exec_${createdId}`,
         type: 'permuta_executed',
         targetLegendas: tgtLeg !== reqLeg ? [reqLeg, tgtLeg] : [reqLeg],
-        title: 'Permuta executada — Escala TIOP',
+        title: 'Permuta executada — Escala SATEC',
         body: `${currentUserLabel} executou uma permuta ${payload.type} (${execSummary}). A escala já foi atualizada.`,
         url: '/?tab=permutas',
         tab: 'permutas',
@@ -2198,7 +2214,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: `permuta_req_${createdReqId}`,
       type: 'permuta_request',
       targetLegendas: [tgtLeg],
-      title: 'Solicitação de permuta — Escala TIOP',
+      title: 'Solicitação de permuta — Escala SATEC',
       body: `${reqName} solicitou ${swapDetail}. Abra o app para aceitar ou recusar.`,
       url: '/?tab=inicio',
       tab: 'inicio',
@@ -2287,7 +2303,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         respondedByRole === 'admin' && tgtLeg !== reqLeg
           ? [reqLeg, tgtLeg]
           : [reqLeg],
-      title: 'Permuta aceita — Escala TIOP',
+      title: 'Permuta aceita — Escala SATEC',
       body: `${activeActorLabel} aceitou a permuta (${notifSummary}). A escala já foi atualizada.`,
       url: '/?tab=permutas',
       tab: 'permutas',
@@ -2354,7 +2370,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: `permuta_res_${item.id}`,
       type: 'permuta_response',
       targetLegendas: [rejReqLeg],
-      title: 'Permuta recusada — Escala TIOP',
+      title: 'Permuta recusada — Escala SATEC',
       body: `${activeActorLabel} recusou a solicitação de permuta (${rejNotifSummary}).`,
       url: '/?tab=permutas',
       tab: 'permutas',
@@ -2850,14 +2866,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-900">
-              Inicializar Sistema da Escala TIOP
+              Inicializar Escala SATEC (Base Limpa)
             </h1>
             <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              O banco de dados na nuvem está pronto. Deseja inicializar já com o
-              efetivo completo (9 supervisores), cadeia de comando, turno único
-              de 24h, IDs das agendas do Google Calendar e a competência de
-              Janeiro/2027 baseados na sua planilha{' '}
-              <strong>Escala_2027.01</strong>?
+              O novo banco de dados na nuvem está zerado e independente. Clique
+              abaixo para criar os parâmetros iniciais vazios e acessar o
+              sistema. Depois, você poderá cadastrar o efetivo manualmente ou
+              importar um backup JSON em <strong>Configurações</strong>.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -2870,10 +2885,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               {isSeeding ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Inicializando banco...</span>
+                  <span>Inicializando base limpa...</span>
                 </>
               ) : (
-                <span>Inicializar com dados da TIOP</span>
+                <span>Iniciar com base limpa</span>
               )}
             </button>
             <button
@@ -3035,7 +3050,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
         <div>
           <span className="text-base font-bold tracking-tight text-slate-900 block">
-            Escala TIOP
+            Escala SATEC
           </span>
           <span className="text-[11px] text-slate-500">
             {viewIsSuperAdmin
@@ -3182,7 +3197,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             </button>
 
             <h1 className="text-sm sm:text-base font-semibold tracking-tight text-slate-900 truncate">
-              Escala TIOP BSB
+              Escala SATEC
             </h1>
           </div>
 
@@ -3549,7 +3564,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 if (isNew) {
                   await logChange(
                     'usuario',
-                    `Cadastrou usuário ${displayName}${legPart} (Ant: ${
+                    `Cadastrou usuário ${displayName}${legPart} (Efetivo: ${formatEfetivoLabel(
+                      member.efetivo
+                    )}, Ant: ${
                       member.ant
                     }${member.email ? `, ${member.email}` : ''}${
                       member.admin && member.role === 'admin'
@@ -3575,6 +3592,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   }
                   if (prevMember.grad !== member.grad || prevMember.esp !== member.esp) {
                     changes.push(`Posto/Esp: ${prevMember.grad} ${prevMember.esp} → ${member.grad} ${member.esp}`);
+                  }
+                  if (
+                    normalizeEfetivo(prevMember.efetivo) !==
+                    normalizeEfetivo(member.efetivo)
+                  ) {
+                    changes.push(
+                      `Efetivo: ${formatEfetivoLabel(
+                        prevMember.efetivo
+                      )} → ${formatEfetivoLabel(member.efetivo)}`
+                    );
                   }
                   if (prevMember.ant !== member.ant) {
                     changes.push(`Ant: ${prevMember.ant} → ${member.ant}`);

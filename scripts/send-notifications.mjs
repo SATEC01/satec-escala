@@ -442,7 +442,7 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
             type: 'duty_tomorrow',
             targetLegendas: target.leg ? [target.leg] : [],
             targetMemberIds: target.memberId ? [target.memberId] : [],
-            title: 'Serviço amanhã — Escala TIOP',
+            title: 'Serviço amanhã — Escala SATEC',
             body: `Não esqueça que amanhã (${formatBrShort(
               tomorrowIso
             )}) você está de serviço na SUP (início às ${turnoInicio}).`,
@@ -500,7 +500,7 @@ async function enqueueDailyCalendarReminders(db, todayIso) {
       type: 'unavailability_60d',
       targetLegendas: leg ? [leg] : [],
       targetMemberIds: memberId ? [memberId] : [],
-      title: 'Indisponibilidade sem confirmação — Escala TIOP',
+      title: 'Indisponibilidade sem confirmação — Escala SATEC',
       body: `Você ainda não confirmou uma indisponibilidade prevista (${reason}, ${periodText} — inicia ${daysLabel}).`,
       url: '/?tab=indisponibilidades',
       tab: 'indisponibilidades',
@@ -650,7 +650,7 @@ async function main() {
 
   const todayIso = getTodayIsoInBrazil();
   console.log(
-    `Escala TIOP — Central de Notificações | Data (BRT): ${todayIso} | Modo: ${
+    `Escala SATEC — Central de Notificações | Data (BRT): ${todayIso} | Modo: ${
       DRY_RUN ? 'DRY-RUN' : 'PRODUÇÃO'
     }`
   );
@@ -678,8 +678,8 @@ async function main() {
       db,
       messaging,
       tokens: targets,
-      title: 'Teste de notificação — Escala TIOP',
-      body: `Notificação de teste enviada para a legenda ${TEST_LEGENDA}. Seu aparelho está pronto para receber avisos da Escala TIOP.`,
+      title: 'Teste de notificação — Escala SATEC',
+      body: `Notificação de teste enviada para a legenda ${TEST_LEGENDA}. Seu aparelho está pronto para receber avisos da Escala SATEC.`,
       url: '/?tab=inicio',
       tab: 'inicio',
       tag: `test-${Date.now()}`,
@@ -750,7 +750,7 @@ async function main() {
           .filter(Boolean)
       : [];
 
-    const title = String(item.title || 'Escala TIOP').trim();
+    const title = String(item.title || 'Escala SATEC').trim();
     const body = String(item.body || '').trim();
     const url = String(item.url || '/?tab=inicio').trim();
     const tab = String(item.tab || 'inicio').trim();

@@ -17,8 +17,8 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
 ];
 
-export const ADMIN_BOOTSTRAP_EMAIL = 'tiopbsb@gmail.com';
-export const ADMIN_BOOTSTRAP_EMAILS = ['tiopbsb@gmail.com'] as const;
+export const ADMIN_BOOTSTRAP_EMAIL = 'satec.tel.dt@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAILS = ['satec.tel.dt@gmail.com'] as const;
 
 /**
  * Trava estática de emergência (desativada por padrão; o controle dinâmico

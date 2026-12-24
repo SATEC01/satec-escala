@@ -24,11 +24,11 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Escala TIOP — Gestão de Escala de Serviço',
-          short_name: 'Escala TIOP',
+          name: 'Escala SATEC — Gestão de Escala de Serviço',
+          short_name: 'Escala SATEC',
           description:
-            'Gestão de escala de serviço 24h da Supervisão TIOP: quantitativo, indisponibilidades, escala mensal, CRTEC e Google Calendar.',
-          theme_color: '#0f766e',
+            'Sistema independente de gestão de escala de serviço 24h da SATEC: quantitativo, indisponibilidades, escala mensal, CRTEC e Google Calendar.',
+          theme_color: '#1d4ed8',
           background_color: '#f8fafc',
           display: 'standalone',
           orientation: 'any',

@@ -247,7 +247,7 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
                     id="push-modal-title"
                     className="text-base font-semibold text-slate-900"
                   >
-                    Notificações do Escala TIOP
+                    Notificações do Escala SATEC
                   </h3>
                   <p className="text-xs text-slate-500">
                     {isActive
@@ -269,7 +269,7 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Ative para receber avisos e lembretes importantes da Escala TIOP
+              Ative para receber avisos e lembretes importantes da Escala SATEC
               diretamente neste dispositivo. Você pode desativar quando quiser.
             </p>
 
@@ -279,7 +279,7 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
                   Instale o app no iPhone/iPad primeiro
                 </div>
                 <p>
-                  No iOS, as notificações só funcionam quando o Escala TIOP é
+                  No iOS, as notificações só funcionam quando o Escala SATEC é
                   aberto pela Tela de Início: toque em{' '}
                   <strong className="inline-flex items-center gap-1">
                     Compartilhar

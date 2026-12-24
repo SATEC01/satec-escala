@@ -97,6 +97,8 @@
         "sup": { "type": "boolean" },
         "fixo": { "type": "boolean" },
         "admin": { "type": "boolean" },
+        "excluso": { "type": "boolean" },
+        "efetivo": { "type": "string", "enum": ["iop", "tel", ""] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["legenda", "nomeGuerra", "grad", "esp", "ant", "crtecCode", "active", "updatedAt"]

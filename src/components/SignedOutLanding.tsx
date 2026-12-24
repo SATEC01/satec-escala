@@ -65,7 +65,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
             </button>
 
             <span className="text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-              Escala TIOP
+              Escala SATEC
             </span>
 
             <button
@@ -84,7 +84,7 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
               <div className="lg:col-span-7">
                 <p className="text-xs font-medium text-teal-700 mb-3">
-                  Supervisão TIOP · CINDACTA I · Gestão Multi-Mês
+                  SATEC · Gestão Multi-Mês de Escala de Serviço
                 </p>
 
                 <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-[1.15] [text-wrap:balance]">
@@ -245,15 +245,15 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
       <main className="w-full max-w-[380px]">
         <div className="bg-white border border-slate-200/90 rounded-2xl p-8 sm:p-9 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
           <div className="flex flex-col items-center text-center">
-            <div className="w-11 h-11 rounded-xl bg-teal-700 text-white flex items-center justify-center mb-5">
+            <div className="w-11 h-11 rounded-xl bg-blue-700 text-white flex items-center justify-center mb-5">
               <CalendarDays className="w-5 h-5" aria-hidden="true" />
             </div>
 
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Escala TIOP
+              Escala SATEC
             </h1>
             <p className="mt-1.5 text-xs text-slate-500">
-              Supervisão TIOP · CINDACTA I
+              SATEC · Gestão de Escala de Serviço
             </p>
           </div>
 

@@ -223,7 +223,7 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
       if (!validated) {
         setLoadedBackup(null);
         setParseError(
-          'Arquivo inválido. Selecione um arquivo .json gerado pelo backup do Escala TIOP.'
+          'Arquivo inválido. Selecione um arquivo .json gerado pelo backup do Escala SATEC (ou Escala TIOP).'
         );
         return;
       }

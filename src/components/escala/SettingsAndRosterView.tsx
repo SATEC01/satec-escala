@@ -9,8 +9,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  formatEfetivoLabel,
+  normalizeEfetivo,
   normalizeGraduacoesInput,
   parseGraduacoesList,
+  type EfetivoType,
   type GlobalSettings,
   type RosterChangePatch,
   type RosterFull,
@@ -395,6 +398,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       sup: true,
       fixo: true,
       admin: false,
+      efetivo: '',
       saram: '',
       contato: '',
       email: '',
@@ -428,11 +432,18 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       return;
     }
     const normalizedLegenda = editingMember.legenda.trim().toUpperCase();
+    const normalizedEfetivo = normalizeEfetivo(editingMember.efetivo);
     const isSupervisor = editingMember.sup !== false;
     const willBeActive = !editingMember.excluso && editingMember.active;
 
     if (isSupervisor && !normalizedLegenda) {
       setMemberError('Usuário supervisor precisa ter uma legenda selecionada.');
+      return;
+    }
+    if (isSupervisor && !normalizedEfetivo) {
+      setMemberError(
+        'Usuário supervisor precisa ter o efetivo definido (IOP ou TEL).'
+      );
       return;
     }
     if (
@@ -453,6 +464,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       await onSaveMember({
         ...editingMember,
         legenda: normalizedLegenda,
+        efetivo: normalizedEfetivo,
       });
       setEditingMember(null);
       setConfirmDelete(false);
@@ -492,11 +504,18 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   const handleReactivateFromModal = async () => {
     if (!canManageUsers || !editingMember) return;
     const normalizedLegenda = editingMember.legenda.trim().toUpperCase();
+    const normalizedEfetivo = normalizeEfetivo(editingMember.efetivo);
     const isSupervisor = editingMember.sup !== false;
 
     if (isSupervisor && !normalizedLegenda) {
       setMemberError(
         'Usuário supervisor precisa ter uma legenda selecionada antes de reativar.'
+      );
+      return;
+    }
+    if (isSupervisor && !normalizedEfetivo) {
+      setMemberError(
+        'Usuário supervisor precisa ter o efetivo definido (IOP ou TEL) antes de reativar.'
       );
       return;
     }
@@ -514,6 +533,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       await onSaveMember({
         ...editingMember,
         legenda: normalizedLegenda,
+        efetivo: normalizedEfetivo,
         excluso: false,
         active: true,
       });
@@ -533,15 +553,28 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
   const handleInlineFieldUpdate = async (
     member: RosterFull,
-    patch: Partial<Pick<RosterFull, 'role' | 'sup' | 'fixo' | 'admin'>>
+    patch: Partial<Pick<RosterFull, 'role' | 'sup' | 'fixo' | 'admin' | 'efetivo'>>
   ) => {
     if (!canManageUsers) return;
-    if (patch.sup === true && !member.legenda.trim()) {
+    if (patch.sup === true && (!member.legenda.trim() || !member.efetivo)) {
       setConfirmDelete(false);
+      const missingFields = [
+        !member.legenda.trim() ? 'uma legenda' : null,
+        !member.efetivo ? 'o efetivo (IOP ou TEL)' : null,
+      ].filter(Boolean);
       setMemberError(
-        'Usuário supervisor precisa de uma legenda. Selecione uma letra disponível e salve.'
+        `Usuário supervisor precisa ter ${missingFields.join(
+          ' e '
+        )}. Preencha e salve.`
       );
       setEditingMember({ ...member, sup: true });
+      return;
+    }
+    if (patch.efetivo === '' && member.sup !== false) {
+      setRosterMsg({
+        type: 'error',
+        text: 'Usuários supervisores precisam estar vinculados ao efetivo IOP ou TEL.',
+      });
       return;
     }
     const updated: RosterFull = { ...member, ...patch };
@@ -557,6 +590,9 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     try {
       await onSaveMember(updated);
       const changedParts: string[] = [];
+      if (patch.efetivo !== undefined) {
+        changedParts.push(`Efetivo: ${formatEfetivoLabel(patch.efetivo)}`);
+      }
       if (patch.admin !== undefined) {
         changedParts.push(`Admin: ${patch.admin ? 'Sim' : 'Não'}`);
       }
@@ -705,6 +741,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 <th className="py-2.5 px-3 text-center">Leg</th>
                 <th className="py-2.5 px-3">Grad / Esp</th>
                 <th className="py-2.5 px-3">Nome de Guerra</th>
+                <th className="py-2.5 px-3 text-center">Efetivo</th>
                 <th className="py-2.5 px-3">SARAM</th>
                 <th className="py-2.5 px-3">Gmail</th>
                 <th className="py-2.5 px-3 text-center">Admin</th>
@@ -802,6 +839,51 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                             Inativo
                           </span>
                         )
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-center">
+                      {canManageUsers ? (
+                        <select
+                          value={normalizeEfetivo(m.efetivo)}
+                          disabled={isRowBusy || Boolean(m.excluso)}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            void handleInlineFieldUpdate(m, {
+                              efetivo: normalizeEfetivo(e.target.value),
+                            })
+                          }
+                          title={
+                            isSup
+                              ? 'Define o efetivo do supervisor (IOP ou TEL — obrigatório para quem tira serviço)'
+                              : 'Define o efetivo do usuário (IOP, TEL ou Outro)'
+                          }
+                          aria-label={`Efetivo ${m.nomeGuerra}`}
+                          className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
+                            m.efetivo === 'iop'
+                              ? 'bg-teal-50 border-teal-200 text-teal-800 font-semibold'
+                              : m.efetivo === 'tel'
+                              ? 'bg-blue-50 border-blue-200 text-blue-800 font-semibold'
+                              : 'bg-white border-slate-200 text-slate-500'
+                          }`}
+                        >
+                          <option value="iop">IOP</option>
+                          <option value="tel">TEL</option>
+                          <option value="" disabled={isSup}>
+                            Outro
+                          </option>
+                        </select>
+                      ) : (
+                        <span
+                          className={
+                            m.efetivo === 'iop'
+                              ? 'text-teal-800 font-semibold'
+                              : m.efetivo === 'tel'
+                              ? 'text-blue-800 font-semibold'
+                              : 'text-slate-400'
+                          }
+                        >
+                          {m.efetivo ? formatEfetivoLabel(m.efetivo) : '—'}
+                        </span>
                       )}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-slate-600">
@@ -1033,6 +1115,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                         sup: false,
                         fixo: false,
                         admin: acc.admin,
+                        efetivo: '',
                         saram: '',
                         contato: '',
                         email: acc.email,
@@ -1941,8 +2024,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 : 'Novo usuário no efetivo'}
             </h3>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div>
+            <div className="grid grid-cols-12 gap-3">
+              <div className="col-span-3">
                 <label className="block font-medium text-slate-700 mb-1">
                   Legenda{editingMember.sup !== false ? ' *' : ''}
                 </label>
@@ -1987,7 +2070,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   );
                 })()}
               </div>
-              <div>
+              <div className="col-span-3">
                 <label className="block font-medium text-slate-700 mb-1">
                   Graduação
                 </label>
@@ -2027,23 +2110,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   );
                 })()}
               </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Especialidade
-                </label>
-                <input
-                  type="text"
-                  value={editingMember.esp}
-                  onChange={(e) =>
-                    setEditingMember({ ...editingMember, esp: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2">
+              <div className="col-span-6">
                 <label className="block font-medium text-slate-700 mb-1">
                   Nome de Guerra *
                 </label>
@@ -2059,6 +2126,50 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-200"
                 />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Nome completo
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={editingMember.nomeCompleto || ''}
+                onChange={(e) =>
+                  setEditingMember({
+                    ...editingMember,
+                    nomeCompleto: e.target.value,
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Efetivo{editingMember.sup !== false ? ' *' : ''}
+                </label>
+                <select
+                  required={editingMember.sup !== false}
+                  value={normalizeEfetivo(editingMember.efetivo)}
+                  onChange={(e) => {
+                    setMemberError(null);
+                    setEditingMember({
+                      ...editingMember,
+                      efetivo: normalizeEfetivo(e.target.value) as EfetivoType,
+                    });
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white"
+                >
+                  <option value="">
+                    {editingMember.sup !== false ? 'Selecione...' : 'Outro'}
+                  </option>
+                  <option value="iop">IOP</option>
+                  <option value="tel">TEL</option>
+                </select>
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
@@ -2078,25 +2189,19 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200"
                 />
               </div>
-            </div>
-
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Nome completo
-              </label>
-              <input
-                type="text"
-                maxLength={120}
-                placeholder="Ex.: SAMUEL BARROS PEREIRA (usado no relatório de Adicional Noturno)"
-                value={editingMember.nomeCompleto || ''}
-                onChange={(e) =>
-                  setEditingMember({
-                    ...editingMember,
-                    nomeCompleto: e.target.value,
-                  })
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200"
-              />
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Especialidade
+                </label>
+                <input
+                  type="text"
+                  value={editingMember.esp}
+                  onChange={(e) =>
+                    setEditingMember({ ...editingMember, esp: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">

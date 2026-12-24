@@ -19,6 +19,25 @@ export function parseGraduacoesList(raw?: string): string[] {
   return normalized ? normalized.split(',') : [];
 }
 
+export type EfetivoType = 'iop' | 'tel' | '';
+
+export function normalizeEfetivo(
+  raw: unknown,
+  fallbackIfMissing: EfetivoType = ''
+): EfetivoType {
+  if (raw === undefined || raw === null) return fallbackIfMissing;
+  const val = String(raw).trim().toLowerCase();
+  if (val === 'iop') return 'iop';
+  if (val === 'tel') return 'tel';
+  return '';
+}
+
+export function formatEfetivoLabel(efetivo?: EfetivoType): string {
+  if (efetivo === 'iop') return 'IOP';
+  if (efetivo === 'tel') return 'TEL';
+  return 'Outro';
+}
+
 export interface CrtecMapEntry {
   tiop: string;
   crtec: string;
@@ -66,6 +85,7 @@ export interface RosterMember {
   fixo?: boolean;
   admin?: boolean;
   excluso?: boolean;
+  efetivo?: EfetivoType;
 }
 
 export interface RosterPrivate {
@@ -86,6 +106,7 @@ export interface RosterFull extends RosterMember {
   sup: boolean;
   fixo: boolean;
   admin: boolean;
+  efetivo: EfetivoType;
 }
 
 export interface DayScheduleRow {

@@ -72,7 +72,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold tracking-tight text-slate-900">
-                Sobre o Escala TIOP BSB
+                Sobre o Escala SATEC
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Versão:{' '}
@@ -82,8 +82,8 @@ export const AboutView: React.FC<AboutViewProps> = ({
               </p>
               <p className="text-xs text-slate-600 mt-1.5 leading-relaxed max-w-2xl">
                 Guia de referência rápida sobre o funcionamento, regras de
-                cálculo e rotinas operacionais da escala de Supervisores 24h da
-                TIOP.
+                cálculo e rotinas operacionais da escala de serviço 24h da
+                SATEC.
               </p>
             </div>
           </div>
@@ -663,7 +663,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
                 Instalação no celular ou computador
               </div>
               <p className="mt-1">
-                Você pode instalar o <strong>Escala TIOP BSB</strong> na tela
+                Você pode instalar o <strong>Escala SATEC</strong> na tela
                 inicial do celular ou computador pelo botão na barra superior
                 para acesso rápido como aplicativo.
               </p>

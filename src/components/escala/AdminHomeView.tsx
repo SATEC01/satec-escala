@@ -8,7 +8,6 @@ import {
   Plus,
   Check,
   X,
-  Users,
   Loader2,
   Share2,
 } from 'lucide-react';
@@ -337,14 +336,6 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenRoster}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Users className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
-            <span>Efetivo</span>
-          </button>
           <button
             type="button"
             onClick={onOpenNewMonthModal}

@@ -187,7 +187,7 @@ export async function enablePushNotifications(
   const env = getPushEnvironment();
   if (env.needsIOSInstall) {
     throw new Error(
-      'No iPhone/iPad, adicione o Escala TIOP à Tela de Início primeiro para ativar notificações.'
+      'No iPhone/iPad, adicione o Escala SATEC à Tela de Início primeiro para ativar notificações.'
     );
   }
   if (!env.isBrowserSupported) {
@@ -336,7 +336,7 @@ export function subscribeNotificationEvents(handlers: {
         handlers.onNavigateTab?.(msg.tab);
       } else if (msg.type === 'PUSH_RECEIVED' && msg.payload) {
         handlers.onForegroundPush?.({
-          title: msg.payload.title || 'Escala TIOP',
+          title: msg.payload.title || 'Escala SATEC',
           body: msg.payload.body || '',
           url: msg.payload.url || '/',
           tab: msg.payload.tab || '',
@@ -356,7 +356,7 @@ export function subscribeNotificationEvents(handlers: {
     unsubFcm = onMessage(messaging, (payload) => {
       const data = payload.data || {};
       const notif = payload.notification || {};
-      const title = data.title || notif.title || 'Escala TIOP';
+      const title = data.title || notif.title || 'Escala SATEC';
       const body = data.body || notif.body || '';
       if (!body) return;
       handlers.onForegroundPush?.({
