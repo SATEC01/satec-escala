@@ -83,8 +83,6 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
 
   // Filter state
   const [filterMemberId, setFilterMemberId] = useState<string>('');
-  const [onlyScheduled, setOnlyScheduled] = useState<boolean>(false);
-  const [showBaselines, setShowBaselines] = useState<boolean>(false);
 
   const memberById = useMemo(() => {
     const map = new Map<string, RosterFull>();
@@ -254,34 +252,25 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
     }
   };
 
+  const scheduledHistory = useMemo(
+    () =>
+      rosterHistory.filter(
+        (entry) => !entry.isBaseline && entry.effectiveDate > todayIso
+      ),
+    [rosterHistory, todayIso]
+  );
+
   const filteredHistory = useMemo(() => {
-    return [...rosterHistory]
-      .filter((entry) => {
-        if (onlyScheduled && (entry.isBaseline || entry.effectiveDate <= todayIso)) {
-          return false;
-        }
-        if (!showBaselines && entry.isBaseline) return false;
-        if (filterMemberId && entry.memberId !== filterMemberId) return false;
-        return true;
-      })
+    return scheduledHistory
+      .filter((entry) => !filterMemberId || entry.memberId === filterMemberId)
       .sort((a, b) => {
         const dCmp = a.effectiveDate.localeCompare(b.effectiveDate);
         if (dCmp !== 0) return dCmp;
         return a.id.localeCompare(b.id);
       });
-  }, [rosterHistory, onlyScheduled, showBaselines, filterMemberId, todayIso]);
+  }, [scheduledHistory, filterMemberId]);
 
-  const scheduledCount = useMemo(
-    () =>
-      rosterHistory.filter((h) => !h.isBaseline && h.effectiveDate > todayIso)
-        .length,
-    [rosterHistory, todayIso]
-  );
-
-  const baselineCount = useMemo(
-    () => rosterHistory.filter((h) => h.isBaseline).length,
-    [rosterHistory]
-  );
+  const scheduledCount = scheduledHistory.length;
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -299,9 +288,10 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
               </p>
             </div>
           </div>
-          {rosterHistory.length > 0 && (
+          {scheduledCount > 0 && (
             <span className="text-xs font-mono text-slate-500 tabular-nums">
-              {rosterHistory.length} registro(s) · {baselineCount} base
+              {scheduledCount}{' '}
+              {scheduledCount === 1 ? 'agendada' : 'agendadas'}
             </span>
           )}
         </div>
@@ -487,9 +477,13 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
           {/* Filters */}
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center gap-3">
+              <span className="font-semibold text-slate-700">
+                Alterações agendadas ({scheduledCount})
+              </span>
               <select
                 value={filterMemberId}
                 onChange={(e) => setFilterMemberId(e.target.value)}
+                aria-label="Filtrar alterações agendadas por usuário"
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700"
               >
                 <option value="">Todos os usuários</option>
@@ -500,37 +494,15 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
                   </option>
                 ))}
               </select>
-
-              <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={onlyScheduled}
-                  onChange={(e) => setOnlyScheduled(e.target.checked)}
-                  className="rounded border-slate-300 text-teal-700"
-                />
-                <span>Somente agendadas ({scheduledCount})</span>
-              </label>
-
-              {!onlyScheduled && (
-                <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showBaselines}
-                    onChange={(e) => setShowBaselines(e.target.checked)}
-                    className="rounded border-slate-300 text-teal-700"
-                  />
-                  <span>Mostrar carga inicial ({baselineCount})</span>
-                </label>
-              )}
             </div>
           </div>
 
-          {/* History list */}
+          {/* Scheduled changes list */}
           {filteredHistory.length === 0 ? (
             <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
-              {rosterHistory.length === 0
-                ? 'Nenhum registro no histórico temporal ainda.'
-                : 'Nenhuma alteração registrada com o filtro atual.'}
+              {scheduledCount === 0
+                ? 'Nenhuma alteração agendada no momento.'
+                : 'Nenhuma alteração agendada para o usuário selecionado.'}
             </p>
           ) : (
             <div className="overflow-x-auto border border-slate-200 rounded-lg">
@@ -552,22 +524,14 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
                     const memberLabel = member
                       ? `${member.grad} ${member.nomeGuerra}`.trim()
                       : entry.memberId;
-                    const isFuture = entry.effectiveDate > todayIso;
                     return (
                       <tr key={entry.id} className="hover:bg-slate-50/70">
                         <td className="px-3 py-2.5 font-mono whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
                             <span>{formatDateBr(entry.effectiveDate)}</span>
-                            {isFuture && (
-                              <span className="font-sans text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">
-                                Agendada
-                              </span>
-                            )}
-                            {entry.isBaseline && (
-                              <span className="font-sans text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                                Base
-                              </span>
-                            )}
+                            <span className="font-sans text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                              Agendada
+                            </span>
                           </div>
                         </td>
                         <td className="px-3 py-2.5 font-medium text-slate-900 whitespace-nowrap">
@@ -581,25 +545,19 @@ export const RosterHistoryCard: React.FC<RosterHistoryCardProps> = ({
                         </td>
                         {canManageUsers && (
                           <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                            {isFuture && !entry.isBaseline ? (
-                              <button
-                                type="button"
-                                disabled={deletingId === entry.id}
-                                onClick={() => void handleDelete(entry)}
-                                title="Cancelar alteração agendada"
-                                className="inline-flex items-center gap-1 px-2 py-1 text-red-600 hover:bg-red-50 rounded cursor-pointer disabled:opacity-50"
-                              >
-                                {deletingId === entry.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            ) : (
-                              <span className="text-[11px] text-slate-400">
-                                {entry.isBaseline ? 'Base' : 'Executada'}
-                              </span>
-                            )}
+                            <button
+                              type="button"
+                              disabled={deletingId === entry.id}
+                              onClick={() => void handleDelete(entry)}
+                              title="Cancelar alteração agendada"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-red-600 hover:bg-red-50 rounded cursor-pointer disabled:opacity-50"
+                            >
+                              {deletingId === entry.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
                           </td>
                         )}
                       </tr>

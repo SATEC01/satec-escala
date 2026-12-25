@@ -18,8 +18,8 @@ import {
   testConnection,
 } from './lib/auth';
 import {
+  fetchMaintenanceMode,
   setMaintenanceMode,
-  subscribeMaintenanceMode,
 } from './lib/firestoreService';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { EscalaWorkspace } from './components/EscalaWorkspace';
@@ -90,19 +90,47 @@ function AppContent() {
   const maintenanceActive = MAINTENANCE_MODE || remoteMaintenance;
 
   useEffect(() => {
+    let active = true;
+    let lastCheckedAt = 0;
+
     testConnection();
     const unsubscribeAuth = initFirebaseAuth((signedInUser) => {
       setUser(signedInUser);
       setWorkspaceToken(getAccessToken());
       setIsCheckingAuth(false);
     });
-    const unsubscribeMaintenance = subscribeMaintenanceMode((enabled) => {
+
+    const checkMaintenance = async () => {
+      lastCheckedAt = Date.now();
+      const enabled = await fetchMaintenanceMode();
+      if (!active) return;
       setRemoteMaintenance(enabled);
       setIsCheckingMaintenance(false);
+    };
+
+    const maintenanceFallbackTimer = window.setTimeout(() => {
+      if (active) setIsCheckingMaintenance(false);
+    }, 4000);
+
+    void checkMaintenance().finally(() => {
+      window.clearTimeout(maintenanceFallbackTimer);
     });
+
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastCheckedAt > 60_000
+      ) {
+        void checkMaintenance();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
+      active = false;
+      window.clearTimeout(maintenanceFallbackTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribeAuth();
-      unsubscribeMaintenance();
     };
   }, []);
 

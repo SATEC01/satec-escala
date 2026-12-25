@@ -11,6 +11,19 @@ import { deletePushToken, upsertPushToken } from './firestoreService';
 
 const STORAGE_ENABLED_KEY = 'escala_tiop_push_enabled';
 const STORAGE_TOKEN_ID_KEY = 'escala_tiop_push_token_id';
+const PUSH_STATE_EVENT = 'escala-push-state-changed';
+
+export function notifyPushStateChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PUSH_STATE_EVENT));
+  }
+}
+
+export function subscribePushStateChanged(cb: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(PUSH_STATE_EVENT, cb);
+  return () => window.removeEventListener(PUSH_STATE_EVENT, cb);
+}
 
 export type PushPermissionState =
   | 'default'
@@ -261,6 +274,7 @@ export async function enablePushNotifications(
     // Ignore storage errors in restricted modes
   }
 
+  notifyPushStateChanged();
   return { tokenId };
 }
 
@@ -313,6 +327,8 @@ export async function disablePushNotifications(): Promise<void> {
   } catch {
     // Ignore storage errors
   }
+
+  notifyPushStateChanged();
 }
 
 export function subscribeNotificationEvents(handlers: {

@@ -19,6 +19,11 @@ import type {
   UnavailabilityRecord,
 } from '../../types/escala';
 import {
+  DEFAULT_EFETIVO_TURNO1_ID,
+  DEFAULT_EFETIVO_TURNO2_ID,
+  normalizeEfetivo,
+} from '../../types/escala';
+import {
   formatIsoDate,
   getScheduleDisplayStatus,
   isUnavailabilityActive,
@@ -36,6 +41,11 @@ interface AdminHomeViewProps {
   permutas: PermutaRecord[];
   settings: GlobalSettings;
   accessLabel: string;
+  dualTeamMode?: boolean;
+  turno1Label?: string;
+  turno2Label?: string;
+  turno1EfetivoId?: string;
+  turno2EfetivoId?: string;
   onOpenScheduleMonth: (monthKey: string) => void;
   onOpenPublishMonth: (monthKey: string) => void;
   onOpenUnavailabilities: () => void;
@@ -102,6 +112,11 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
   permutas,
   settings,
   accessLabel,
+  dualTeamMode = false,
+  turno1Label = 'IOP',
+  turno2Label = 'COM',
+  turno1EfetivoId = DEFAULT_EFETIVO_TURNO1_ID,
+  turno2EfetivoId = DEFAULT_EFETIVO_TURNO2_ID,
   onOpenScheduleMonth,
   onOpenPublishMonth,
   onOpenUnavailabilities,
@@ -141,9 +156,10 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
     if (!myLeg) return [];
     return permutas.filter(
       (p) =>
-        p.status === 'approved' &&
-        p.respondedByRole === 'admin' &&
-        (p.requesterLegenda === myLeg || p.targetLegenda === myLeg) &&
+        (p.status === 'approved' || p.status === 'rejected') &&
+        (p.requesterLegenda === myLeg ||
+          p.targetLegenda === myLeg ||
+          p.solicitanteLegenda === myLeg) &&
         !(p.acknowledgedByLegendas || []).includes(myLeg)
     );
   }, [permutas, myLeg]);
@@ -159,13 +175,13 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         const msg = await onAcceptPermuta(item);
         setPermutaNotice({
           type: msg && msg.includes('pendente') ? 'warning' : 'success',
-          text: msg || 'Permuta aceita e escala atualizada.',
+          text: msg || 'Permuta aprovada, escala atualizada e envolvidos notificados.',
         });
       } else if (action === 'reject') {
         await onRejectPermuta(item);
         setPermutaNotice({
           type: 'success',
-          text: 'Solicitação de permuta recusada.',
+          text: 'Solicitação de permuta recusada. Os envolvidos foram notificados.',
         });
       } else if (action === 'ack') {
         await onAcknowledgePermuta(item);
@@ -351,20 +367,85 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden grid grid-cols-2 lg:grid-cols-4">
         <div className="p-4 border-b lg:border-b-0 border-r border-slate-100">
           <p className="text-xs text-slate-500">Plantão hoje</p>
-          <p className="mt-1 text-base font-bold text-slate-900 truncate">
-            {todayDuty?.turno1 ? todayDuty.turno1 : '—'}
-            {todayDuty?.turno2 ? ` / ${todayDuty.turno2}` : ''}
-          </p>
-          <p className="mt-0.5 text-[11px] text-slate-500 truncate">
-            {todayDuty?.turno1
-              ? (() => {
-                  const sup = rosterByLegenda.get(todayDuty.turno1);
-                  return sup
-                    ? `${sup.grad} ${sup.nomeGuerra}`.trim()
-                    : `Início ${settings.turnoInicio}`;
-                })()
-              : 'Sem escala para hoje'}
-          </p>
+          {(() => {
+            const resolveSlotSup = (leg: string, slot: 1 | 2) => {
+              const clean = leg.trim().toUpperCase();
+              if (!clean) return null;
+              const targetEf = normalizeEfetivo(
+                slot === 2 ? turno2EfetivoId : turno1EfetivoId
+              );
+              if (dualTeamMode) {
+                const scoped = roster.find(
+                  (r) =>
+                    normalizeEfetivo(r.efetivo) === targetEf &&
+                    r.legenda.trim().toUpperCase() === clean
+                );
+                if (scoped) return scoped;
+              }
+              return rosterByLegenda.get(clean) || null;
+            };
+            const t1 = todayDuty?.turno1 || '';
+            const t2 = todayDuty?.turno2 || '';
+            const sup1 = t1 ? resolveSlotSup(t1, 1) : null;
+            const sup2 = t2 ? resolveSlotSup(t2, 2) : null;
+            if (dualTeamMode && (t1 || t2)) {
+              return (
+                <div className="mt-1 space-y-0.5">
+                  <p className="text-xs font-semibold text-slate-900 truncate">
+                    <span className="font-mono text-[10px] text-slate-500 mr-1">
+                      {turno1Label}:
+                    </span>
+                    {t1 ? (
+                      <>
+                        <span className="font-mono font-bold">{t1}</span>
+                        {sup1 && (
+                          <span className="font-normal text-slate-600">
+                            {' '}
+                            {sup1.grad} {sup1.nomeGuerra}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </p>
+                  <p className="text-xs font-semibold text-teal-900 truncate">
+                    <span className="font-mono text-[10px] text-teal-700 mr-1">
+                      {turno2Label}:
+                    </span>
+                    {t2 ? (
+                      <>
+                        <span className="font-mono font-bold">{t2}</span>
+                        {sup2 && (
+                          <span className="font-normal text-slate-600">
+                            {' '}
+                            {sup2.grad} {sup2.nomeGuerra}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </p>
+                </div>
+              );
+            }
+            return (
+              <>
+                <p className="mt-1 text-base font-bold text-slate-900 truncate">
+                  {t1 || '—'}
+                  {t2 ? ` / ${t2}` : ''}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500 truncate">
+                  {t1
+                    ? sup1
+                      ? `${sup1.grad} ${sup1.nomeGuerra}`.trim()
+                      : `Início ${settings.turnoInicio}`
+                    : 'Sem escala para hoje'}
+                </p>
+              </>
+            );
+          })()}
         </div>
 
         <button
@@ -424,10 +505,14 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         roster={roster}
         settings={settings}
         viewerLegenda={myLeg}
+        turno1Label={turno1Label}
+        turno2Label={turno2Label}
+        turno1EfetivoId={turno1EfetivoId}
+        turno2EfetivoId={turno2EfetivoId}
         onOpenScheduleMonth={onOpenScheduleMonth}
       />
 
-      {/* Avisos de permutas já efetivadas aguardando Ciente do admin envolvido */}
+      {/* Notificações de permutas aprovadas ou recusadas aguardando Ciente */}
       {pendingCientePermutas.length > 0 && (
         <section className="rounded-xl border border-teal-300 bg-white overflow-hidden">
           <div className="px-5 py-3.5 border-b border-teal-100 bg-teal-50/70 flex flex-wrap items-center justify-between gap-3">
@@ -437,7 +522,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                 aria-hidden="true"
               />
               <h2 className="text-sm font-semibold text-slate-900">
-                Permuta efetivada — aguardando ciência
+                Notificações de permutas — aguardando ciência
               </h2>
               <span className="font-mono text-xs font-semibold text-teal-700 tabular-nums">
                 {pendingCientePermutas.length}
@@ -448,6 +533,11 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
           <div className="p-5 divide-y divide-slate-100">
             {pendingCientePermutas.map((item) => {
               const isBusy = permutaBusyId === item.id;
+              const isRejected = item.status === 'rejected';
+              const solicitanteLabel =
+                item.solicitanteName ||
+                item.requesterName ||
+                item.requesterLegenda;
               return (
                 <div
                   key={item.id}
@@ -455,9 +545,18 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                     <div className="min-w-0 space-y-1 text-xs">
-                      <p className="text-[11px] font-semibold text-teal-800">
-                        Troca já efetivada na escala por{' '}
-                        {item.respondedByName || 'Escalante/Admin'}
+                      <p
+                        className={`text-[11px] font-semibold ${
+                          isRejected ? 'text-rose-700' : 'text-teal-800'
+                        }`}
+                      >
+                        {isRejected
+                          ? `Permuta recusada por ${
+                              item.respondedByName || 'Chefia/Escalante'
+                            }`
+                          : `Permuta aprovada e aplicada na escala por ${
+                              item.respondedByName || 'Chefia/Escalante'
+                            }`}
                       </p>
                       <div className="font-medium text-slate-900">
                         <span className="font-mono text-[11px] uppercase text-slate-400 mr-2">
@@ -465,37 +564,53 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                         </span>
                         {item.type === 'casada' ? (
                           <>
-                            <strong>{formatSupervisorLabel(item.requesterLegenda)}</strong>{' '}
+                            <strong>
+                              {formatSupervisorLabel(item.requesterLegenda)}
+                            </strong>{' '}
                             <span className="font-mono text-slate-600 tabular-nums">
                               ({formatDateBr(item.fromDate)})
                             </span>{' '}
                             ⇄{' '}
-                            <strong>{formatSupervisorLabel(item.targetLegenda)}</strong>{' '}
+                            <strong>
+                              {formatSupervisorLabel(item.targetLegenda)}
+                            </strong>{' '}
                             <span className="font-mono text-slate-600 tabular-nums">
                               ({formatDateBr(item.toDate)})
                             </span>
                           </>
                         ) : (
                           <>
-                            <strong>{formatSupervisorLabel(item.requesterLegenda)}</strong>{' '}
+                            <strong>
+                              {formatSupervisorLabel(item.requesterLegenda)}
+                            </strong>{' '}
                             <span className="font-mono text-slate-600 tabular-nums">
                               ({formatDateBr(item.fromDate)})
                             </span>{' '}
                             →{' '}
-                            <strong>{formatSupervisorLabel(item.targetLegenda)}</strong>
+                            <strong>
+                              {formatSupervisorLabel(item.targetLegenda)}
+                            </strong>
                           </>
                         )}
                       </div>
-                      {item.reason && (
-                        <p className="text-slate-500">{item.reason}</p>
-                      )}
+                      <p className="text-[11px] text-slate-500">
+                        Solicitante:{' '}
+                        <strong className="font-medium text-slate-700">
+                          {solicitanteLabel}
+                        </strong>
+                        {item.reason ? ` · ${item.reason}` : ''}
+                      </p>
                     </div>
 
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleAdminPermutaAction(item, 'ack')}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer disabled:opacity-50 shrink-0 ${
+                        isRejected
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-teal-700 hover:bg-teal-800'
+                      }`}
                     >
                       {isBusy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -506,12 +621,14 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                     </button>
                   </div>
 
-                  <PermutaImpactStrip
-                    permuta={item}
-                    viewerLegenda={myLeg}
-                    months={months}
-                    mode="applied"
-                  />
+                  {!isRejected && (
+                    <PermutaImpactStrip
+                      permuta={item}
+                      viewerLegenda={myLeg}
+                      months={months}
+                      mode="applied"
+                    />
+                  )}
                 </div>
               );
             })}
@@ -519,7 +636,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
         </section>
       )}
 
-      {/* Permutas pendentes */}
+      {/* Permutas pendentes de aprovação */}
       {(actionablePermutas.length > 0 || permutaNotice) && (
         <section className="rounded-xl border border-amber-200 bg-white overflow-hidden">
           <div className="px-5 py-3.5 border-b border-amber-100 bg-amber-50/50 flex flex-wrap items-center justify-between gap-3">
@@ -529,7 +646,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                 aria-hidden="true"
               />
               <h2 className="text-sm font-semibold text-slate-900">
-                Permutas pendentes
+                Permutas pendentes de aprovação
               </h2>
               {actionablePermutas.length > 0 && (
                 <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums">
@@ -568,6 +685,10 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                 {actionablePermutas.map((item) => {
                   const isBusy = permutaBusyId === item.id;
                   const isCalendarSync = item.status === 'approved';
+                  const solicitanteLabel =
+                    item.solicitanteName ||
+                    item.requesterName ||
+                    item.requesterLegenda;
                   return (
                     <div
                       key={item.id}
@@ -581,33 +702,46 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                             </span>
                             {item.type === 'casada' ? (
                               <>
-                                <strong>{formatSupervisorLabel(item.requesterLegenda)}</strong>{' '}
+                                <strong>
+                                  {formatSupervisorLabel(item.requesterLegenda)}
+                                </strong>{' '}
                                 <span className="font-mono text-slate-600 tabular-nums">
                                   ({formatDateBr(item.fromDate)})
                                 </span>{' '}
                                 ⇄{' '}
-                                <strong>{formatSupervisorLabel(item.targetLegenda)}</strong>{' '}
+                                <strong>
+                                  {formatSupervisorLabel(item.targetLegenda)}
+                                </strong>{' '}
                                 <span className="font-mono text-slate-600 tabular-nums">
                                   ({formatDateBr(item.toDate)})
                                 </span>
                               </>
                             ) : (
                               <>
-                                <strong>{formatSupervisorLabel(item.requesterLegenda)}</strong>{' '}
+                                <strong>
+                                  {formatSupervisorLabel(item.requesterLegenda)}
+                                </strong>{' '}
                                 <span className="font-mono text-slate-600 tabular-nums">
                                   ({formatDateBr(item.fromDate)})
                                 </span>{' '}
                                 →{' '}
-                                <strong>{formatSupervisorLabel(item.targetLegenda)}</strong>
+                                <strong>
+                                  {formatSupervisorLabel(item.targetLegenda)}
+                                </strong>
                               </>
                             )}
                           </div>
-                          {item.reason && (
-                            <p className="text-slate-500">{item.reason}</p>
-                          )}
+                          <p className="text-[11px] text-slate-500">
+                            Solicitante:{' '}
+                            <strong className="font-medium text-slate-700">
+                              {solicitanteLabel}
+                            </strong>
+                            {item.reason ? ` · ${item.reason}` : ''}
+                          </p>
                           {isCalendarSync && (
                             <p className="text-amber-700 font-medium">
-                              Escala atualizada — falta atualizar o Google Calendar.
+                              Escala atualizada — falta atualizar o Google
+                              Calendar.
                             </p>
                           )}
                         </div>
@@ -617,7 +751,9 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => handleAdminPermutaAction(item, 'sync')}
+                              onClick={() =>
+                                handleAdminPermutaAction(item, 'sync')
+                              }
                               className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer disabled:opacity-50"
                             >
                               {isBusy ? (
@@ -642,7 +778,7 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                                 ) : (
                                   <Check className="w-3.5 h-3.5" />
                                 )}
-                                <span>Aceitar</span>
+                                <span>Aprovar</span>
                               </button>
                               <button
                                 type="button"
@@ -829,6 +965,9 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                 const filledDays = m.days.filter(
                   (d) => d.turno1.trim() !== ''
                 ).length;
+                const filledDaysTurno2 = m.days.filter(
+                  (d) => (d.turno2 || '').trim() !== ''
+                ).length;
                 const missingDays = Math.max(0, m.daysInMonth - filledDays);
                 const displayStatus = getScheduleDisplayStatus(m);
                 const statusLabel = displayStatus.label;
@@ -859,19 +998,33 @@ export const AdminHomeView: React.FC<AdminHomeViewProps> = ({
                         </span>
                       </div>
 
-                      <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                        {filledDays}/{m.daysInMonth} dias preenchidos
-                        {missingDays > 0 ? (
-                          <span className="text-amber-700 font-medium">
-                            {' · '}
-                            {missingDays === 1
-                              ? '1 dia em aberto'
-                              : `${missingDays} dias em aberto`}
-                          </span>
-                        ) : (
-                          <span className="text-emerald-700"> · Completa</span>
-                        )}
-                      </p>
+                      {dualTeamMode ? (
+                        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                          <span className="font-medium text-slate-700">
+                            {turno1Label}:
+                          </span>{' '}
+                          {filledDays}/{m.daysInMonth}
+                          <span className="mx-1.5 text-slate-300">·</span>
+                          <span className="font-medium text-teal-800">
+                            {turno2Label}:
+                          </span>{' '}
+                          {filledDaysTurno2}/{m.daysInMonth}
+                        </p>
+                      ) : (
+                        <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                          {filledDays}/{m.daysInMonth} dias preenchidos
+                          {missingDays > 0 ? (
+                            <span className="text-amber-700 font-medium">
+                              {' · '}
+                              {missingDays === 1
+                                ? '1 dia em aberto'
+                                : `${missingDays} dias em aberto`}
+                            </span>
+                          ) : (
+                            <span className="text-emerald-700"> · Completa</span>
+                          )}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">

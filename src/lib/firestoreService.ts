@@ -6,7 +6,6 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
-  onSnapshot,
   query,
   where,
   limit,
@@ -26,9 +25,12 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AuditLogCategory,
   AuditLogEntry,
+  EfetivoRecord,
   GlobalSettings,
   MonthlySchedule,
   DayScheduleRow,
+  NotificationPreferenceKey,
+  NotificationPreferencesMap,
   PermutaCalendarSyncStatus,
   PermutaRecord,
   PermutaStatus,
@@ -47,6 +49,9 @@ import type {
   UserRoleInfo,
 } from '../types/escala';
 import {
+  DEFAULT_EFETIVOS,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  DEFAULT_EFETIVO_TURNO1_ID,
   normalizeEfetivo,
   normalizeGraduacoesInput,
 } from '../types/escala';
@@ -58,6 +63,7 @@ import {
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   escalante: '',
   escalanteAbrev: '',
+  chTcst: '',
   chTiop: '',
   chSti: '',
   chCtr: '',
@@ -73,6 +79,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
   chInst: 4.5,
   agendaConviteId: '',
   agendaEscalaId: '',
+  agendaEscalaTurno2Id: '',
   calDescricao: 'Escala SATEC',
   calLocal: '',
   turnoInicio: '06:30',
@@ -178,6 +185,7 @@ export async function fetchGlobalSettings(): Promise<GlobalSettings | null> {
     return {
       escalante: String(d.escalante || ''),
       escalanteAbrev: String(d.escalanteAbrev || ''),
+      chTcst: String(d.chTcst || ''),
       chTiop: String(d.chTiop || ''),
       chSti: String(d.chSti || ''),
       chCtr: String(d.chCtr || ''),
@@ -193,6 +201,7 @@ export async function fetchGlobalSettings(): Promise<GlobalSettings | null> {
       chInst: Number(d.chInst ?? 4.5),
       agendaConviteId: String(d.agendaConviteId || ''),
       agendaEscalaId: String(d.agendaEscalaId || ''),
+      agendaEscalaTurno2Id: String(d.agendaEscalaTurno2Id || ''),
       calDescricao: String(d.calDescricao || ''),
       calLocal: String(d.calLocal || ''),
       turnoInicio: String(d.turnoInicio || '06:30'),
@@ -200,7 +209,7 @@ export async function fetchGlobalSettings(): Promise<GlobalSettings | null> {
       adicNoturnoInicio: String(d.adicNoturnoInicio || '22:00'),
       adicNoturnoFim: String(d.adicNoturnoFim || '05:00'),
       agendaEscalaDuracaoHrs: Number(d.agendaEscalaDuracaoHrs ?? 1),
-      crtecMap: Array.isArray(d.crtecMap) ? d.crtecMap : [],
+      crtecMap: [],
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
@@ -215,6 +224,7 @@ export async function saveGlobalSettings(
     await setDoc(doc(db, 'settings', 'global'), {
       escalante: settings.escalante.slice(0, 200),
       escalanteAbrev: settings.escalanteAbrev.slice(0, 120),
+      chTcst: (settings.chTcst || '').slice(0, 200),
       chTiop: settings.chTiop.slice(0, 200),
       chSti: settings.chSti.slice(0, 200),
       chCtr: (settings.chCtr || '').slice(0, 200),
@@ -233,6 +243,7 @@ export async function saveGlobalSettings(
       chInst: Number(settings.chInst),
       agendaConviteId: settings.agendaConviteId.slice(0, 200),
       agendaEscalaId: settings.agendaEscalaId.slice(0, 200),
+      agendaEscalaTurno2Id: (settings.agendaEscalaTurno2Id || '').slice(0, 200),
       calDescricao: settings.calDescricao.slice(0, 200),
       calLocal: settings.calLocal.slice(0, 200),
       turnoInicio: settings.turnoInicio.slice(0, 10),
@@ -240,7 +251,7 @@ export async function saveGlobalSettings(
       adicNoturnoInicio: (settings.adicNoturnoInicio || '22:00').slice(0, 10),
       adicNoturnoFim: (settings.adicNoturnoFim || '05:00').slice(0, 10),
       agendaEscalaDuracaoHrs: Number(settings.agendaEscalaDuracaoHrs),
-      crtecMap: settings.crtecMap.slice(0, 30),
+      crtecMap: [],
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -248,42 +259,35 @@ export async function saveGlobalSettings(
   }
 }
 
-let lastMissingEfetivoIds: string[] = [];
-
-export function getLastMissingEfetivoIds(): string[] {
-  return [...lastMissingEfetivoIds];
-}
-
-export async function backfillMissingEfetivoToIop(
-  memberIds: string[]
-): Promise<number> {
-  const cleanIds = Array.from(
-    new Set(
-      memberIds
-        .map((id) => id.replace(/[^a-zA-Z0-9_-]/g, ''))
-        .filter((id) => id.length > 0 && id.length <= 128)
-    )
-  );
-  if (cleanIds.length === 0) return 0;
+export async function fetchEfetivos(): Promise<EfetivoRecord[]> {
+  const path = 'efetivos';
   try {
-    const batch = writeBatch(db);
-    for (const id of cleanIds) {
-      batch.update(doc(db, 'roster', id), {
-        efetivo: 'iop',
-        updatedAt: serverTimestamp(),
-      });
+    const q = query(collection(db, 'efetivos'), limit(50));
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return DEFAULT_EFETIVOS;
     }
-    await batch.commit();
-    lastMissingEfetivoIds = lastMissingEfetivoIds.filter(
-      (id) => !cleanIds.includes(id)
-    );
-    return cleanIds.length;
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const rawSlot = Number(data.turnoSlot ?? 0);
+        const turnoSlot: 0 | 1 | 2 = rawSlot === 1 ? 1 : rawSlot === 2 ? 2 : 0;
+        return {
+          id: d.id,
+          sigla: String(data.sigla || d.id).trim().slice(0, 16),
+          nome: String(data.nome || '').trim().slice(0, 120),
+          turnoSlot,
+          order: Number(data.order ?? 99),
+          active: data.active !== false,
+        };
+      })
+      .sort((a, b) => a.order - b.order || a.sigla.localeCompare(b.sigla));
   } catch (err) {
-    console.warn(
-      'Não foi possível gravar o preenchimento automático de efetivo="iop":',
-      err instanceof Error ? err.message : err
-    );
-    return 0;
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'permission-denied') {
+      return DEFAULT_EFETIVOS;
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
@@ -292,13 +296,9 @@ export async function fetchRosterPublic(): Promise<RosterMember[]> {
   try {
     const q = query(collection(db, 'roster'), limit(100));
     const snap = await getDocs(q);
-    const missingEfetivo: string[] = [];
-    const members = snap.docs
+    return snap.docs
       .map((d) => {
         const data = d.data();
-        if (data.efetivo === undefined || data.efetivo === null) {
-          missingEfetivo.push(d.id);
-        }
         return {
           id: d.id,
           legenda: String(data.legenda || ''),
@@ -315,12 +315,10 @@ export async function fetchRosterPublic(): Promise<RosterMember[]> {
           fixo: data.fixo !== undefined ? Boolean(data.fixo) : true,
           admin: Boolean(data.admin),
           excluso: Boolean(data.excluso),
-          efetivo: normalizeEfetivo(data.efetivo, 'iop'),
+          efetivo: normalizeEfetivo(data.efetivo, DEFAULT_EFETIVO_TURNO1_ID),
         };
       })
       .sort((a, b) => a.ant - b.ant);
-    lastMissingEfetivoIds = missingEfetivo;
-    return members;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -432,7 +430,7 @@ export async function saveRosterMemberFull(member: RosterFull): Promise<void> {
       grad: member.grad.trim().slice(0, 20),
       esp: member.esp.trim().slice(0, 20),
       ant: Number(member.ant),
-      crtecCode: (member.crtecCode || cleanLegenda).trim().slice(0, 10),
+      crtecCode: cleanLegenda,
       active: effectiveActive,
       role: resolvedRole,
       sup: resolvedSup,
@@ -587,6 +585,14 @@ export async function fetchAllMonths(): Promise<MonthlySchedule[]> {
           data.unavailPerShift === 4 || data.unavailPerShift === 5
             ? data.unavailPerShift
             : undefined,
+        baseShiftsTurno2:
+          data.baseShiftsTurno2 !== undefined
+            ? Number(data.baseShiftsTurno2)
+            : undefined,
+        unavailPerShiftTurno2:
+          data.unavailPerShiftTurno2 === 4 || data.unavailPerShiftTurno2 === 5
+            ? data.unavailPerShiftTurno2
+            : undefined,
         rosterSnapshot: Array.isArray(data.rosterSnapshot)
           ? (data.rosterSnapshot as RosterMember[])
           : undefined,
@@ -618,7 +624,7 @@ export async function saveMonthlySchedule(
     daysInMonth: Number(schedule.daysInMonth),
     status: schedule.status,
     days: schedule.days.slice(0, 31),
-    quotas: schedule.quotas.slice(0, 30),
+    quotas: schedule.quotas.slice(0, 60),
     hasOriginalSnapshot: Boolean(schedule.hasOriginalSnapshot),
     originalDays: schedule.originalDays.slice(0, 31),
     notes: (schedule.notes || '').slice(0, 2000),
@@ -632,6 +638,21 @@ export async function saveMonthlySchedule(
       0,
       200
     ),
+  };
+
+  const turno2MetaPayload = {
+    ...(schedule.baseShiftsTurno2 !== undefined
+      ? {
+          baseShiftsTurno2: Math.min(
+            31,
+            Math.max(0, Math.round(Number(schedule.baseShiftsTurno2)))
+          ),
+        }
+      : {}),
+    ...(schedule.unavailPerShiftTurno2 === 4 ||
+    schedule.unavailPerShiftTurno2 === 5
+      ? { unavailPerShiftTurno2: schedule.unavailPerShiftTurno2 }
+      : {}),
   };
 
   const hasPublishMeta = Boolean(schedule.publishedAt || schedule.publishedBy);
@@ -651,6 +672,7 @@ export async function saveMonthlySchedule(
 
   const fullPayload = {
     ...basePayload,
+    ...turno2MetaPayload,
     ...publishMetaPayload,
     ...(hasSnapshot
       ? {
@@ -1210,6 +1232,7 @@ export async function enqueueNotification(payload: {
   id?: string;
   type: string;
   targetLegendas: string[];
+  targetMemberIds?: string[];
   title: string;
   body: string;
   url?: string;
@@ -1223,9 +1246,17 @@ export async function enqueueNotification(payload: {
         .map((l) => l.trim().toUpperCase())
         .filter((l) => l.length > 0 && l.length <= 8)
     )
-  ).slice(0, 30);
+  ).slice(0, 60);
 
-  if (cleanTargets.length === 0) return;
+  const cleanMemberIds = Array.from(
+    new Set(
+      (payload.targetMemberIds || [])
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && id.length <= 128)
+    )
+  ).slice(0, 60);
+
+  if (cleanTargets.length === 0 && cleanMemberIds.length === 0) return;
 
   const rawId =
     payload.id ||
@@ -1237,6 +1268,7 @@ export async function enqueueNotification(payload: {
     await setDoc(doc(db, 'notifications_queue', cleanId), {
       type: payload.type.trim().slice(0, 60) || 'custom',
       targetLegendas: cleanTargets,
+      ...(cleanMemberIds.length > 0 ? { targetMemberIds: cleanMemberIds } : {}),
       title: payload.title.trim().slice(0, 120) || 'Escala SATEC',
       body: payload.body.trim().slice(0, 500),
       url: (payload.url || '/?tab=inicio').trim().slice(0, 200),
@@ -1255,6 +1287,79 @@ export async function enqueueNotification(payload: {
   }
 }
 
+const NOTIFICATION_PREF_KEYS: NotificationPreferenceKey[] = [
+  'duty_tomorrow',
+  'schedule_draft',
+  'schedule_published',
+  'schedule_published_edit',
+  'permuta_decision',
+  'permuta_request',
+  'unavailability_60d',
+  'unavailability_updates',
+];
+
+export async function fetchNotificationPreferences(
+  uid: string
+): Promise<NotificationPreferencesMap> {
+  const cleanUid = uid.trim();
+  if (!cleanUid) return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  const path = `notification_preferences/${cleanUid}`;
+  try {
+    const snap = await getDoc(doc(db, 'notification_preferences', cleanUid));
+    if (!snap.exists()) {
+      return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+    }
+    const raw = snap.data()?.preferences;
+    const merged: NotificationPreferencesMap = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+    };
+    if (raw && typeof raw === 'object') {
+      const record = raw as Record<string, unknown>;
+      for (const key of NOTIFICATION_PREF_KEYS) {
+        if (typeof record[key] === 'boolean') {
+          merged[key] = record[key] as boolean;
+        }
+      }
+    }
+    return merged;
+  } catch (err) {
+    console.warn(`Falha ao ler preferências de notificações (${path}):`, err);
+    return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  }
+}
+
+export async function saveNotificationPreferences(payload: {
+  uid: string;
+  emailLower: string;
+  memberId?: string;
+  legenda?: string;
+  preferences: NotificationPreferencesMap;
+}): Promise<void> {
+  const cleanUid = payload.uid.trim().slice(0, 128);
+  if (!cleanUid) return;
+  const path = `notification_preferences/${cleanUid}`;
+  const cleanPrefs: NotificationPreferencesMap = {
+    ...DEFAULT_NOTIFICATION_PREFERENCES,
+  };
+  for (const key of NOTIFICATION_PREF_KEYS) {
+    cleanPrefs[key] = payload.preferences[key] !== false;
+  }
+  const cleanMemberId = (payload.memberId || '').trim().slice(0, 128);
+  const cleanLegenda = (payload.legenda || '').trim().toUpperCase().slice(0, 8);
+  try {
+    await setDoc(doc(db, 'notification_preferences', cleanUid), {
+      uid: cleanUid,
+      emailLower: payload.emailLower.trim().toLowerCase().slice(0, 200),
+      ...(cleanMemberId ? { memberId: cleanMemberId } : {}),
+      ...(cleanLegenda ? { legenda: cleanLegenda } : {}),
+      preferences: cleanPrefs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
 function mapPermutaDoc(
   id: string,
   data: Record<string, unknown>
@@ -1262,14 +1367,38 @@ function mapPermutaDoc(
   return {
     id,
     type: data.type === 'simples' ? 'simples' : 'casada',
+    solicitanteUid:
+      typeof data.solicitanteUid === 'string' && data.solicitanteUid
+        ? data.solicitanteUid
+        : undefined,
+    solicitanteName:
+      typeof data.solicitanteName === 'string' && data.solicitanteName
+        ? data.solicitanteName
+        : undefined,
+    solicitanteEmail:
+      typeof data.solicitanteEmail === 'string' && data.solicitanteEmail
+        ? data.solicitanteEmail
+        : undefined,
+    solicitanteLegenda:
+      typeof data.solicitanteLegenda === 'string' && data.solicitanteLegenda
+        ? data.solicitanteLegenda.trim().toUpperCase()
+        : undefined,
     requesterUid: String(data.requesterUid || ''),
     requesterEmail: String(data.requesterEmail || ''),
     requesterName: String(data.requesterName || ''),
     requesterLegenda: String(data.requesterLegenda || ''),
+    requesterMemberId:
+      typeof data.requesterMemberId === 'string' && data.requesterMemberId
+        ? data.requesterMemberId
+        : undefined,
     fromMonthKey: String(data.fromMonthKey || ''),
     fromDay: Number(data.fromDay ?? 1),
     fromDate: String(data.fromDate || ''),
     targetLegenda: String(data.targetLegenda || ''),
+    targetMemberId:
+      typeof data.targetMemberId === 'string' && data.targetMemberId
+        ? data.targetMemberId
+        : undefined,
     targetName: String(data.targetName || ''),
     targetEmail: String(data.targetEmail || ''),
     toMonthKey: String(data.toMonthKey || ''),
@@ -1289,6 +1418,10 @@ function mapPermutaDoc(
     calendarSyncStatus:
       (data.calendarSyncStatus as PermutaCalendarSyncStatus) || 'not_needed',
     calendarSyncNote: String(data.calendarSyncNote || ''),
+    efetivo:
+      typeof data.efetivo === 'string' && data.efetivo
+        ? normalizeEfetivo(data.efetivo)
+        : undefined,
     acknowledgedByLegendas: Array.isArray(data.acknowledgedByLegendas)
       ? data.acknowledgedByLegendas
           .map((v) => String(v || '').trim().toUpperCase())
@@ -1324,6 +1457,10 @@ export async function fetchPermutas(): Promise<PermutaRecord[]> {
 
 export async function createPermuta(payload: {
   type: PermutaType;
+  solicitanteUid?: string;
+  solicitanteName?: string;
+  solicitanteEmail?: string;
+  solicitanteLegenda?: string;
   requesterUid: string;
   requesterEmail: string;
   requesterName: string;
@@ -1345,6 +1482,7 @@ export async function createPermuta(payload: {
   respondedByName?: string;
   respondedByRole?: 'target' | 'admin' | '';
   calendarSyncStatus?: PermutaCalendarSyncStatus;
+  efetivo?: string;
   acknowledgedByLegendas?: string[];
 }): Promise<string> {
   const id = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1360,8 +1498,25 @@ export async function createPermuta(payload: {
   try {
     const cleanReqId = (payload.requesterMemberId || '').trim().slice(0, 128);
     const cleanTgtId = (payload.targetMemberId || '').trim().slice(0, 128);
+    const cleanEfetivo = payload.efetivo ? normalizeEfetivo(payload.efetivo) : '';
+    const cleanSolUid = (payload.solicitanteUid || payload.requesterUid || '')
+      .trim()
+      .slice(0, 128);
+    const cleanSolName = (payload.solicitanteName || '').trim().slice(0, 100);
+    const cleanSolEmail = (payload.solicitanteEmail || '')
+      .trim()
+      .toLowerCase()
+      .slice(0, 200);
+    const cleanSolLeg = (payload.solicitanteLegenda || '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 8);
     const docData: Record<string, unknown> = {
       type: payload.type,
+      ...(cleanSolUid ? { solicitanteUid: cleanSolUid } : {}),
+      ...(cleanSolName ? { solicitanteName: cleanSolName } : {}),
+      ...(cleanSolEmail ? { solicitanteEmail: cleanSolEmail } : {}),
+      ...(cleanSolLeg ? { solicitanteLegenda: cleanSolLeg } : {}),
       requesterUid: payload.requesterUid.slice(0, 128),
       requesterEmail: payload.requesterEmail.trim().toLowerCase().slice(0, 200),
       requesterName: payload.requesterName.trim().slice(0, 100),
@@ -1391,6 +1546,7 @@ export async function createPermuta(payload: {
         ? payload.calendarSyncStatus || 'not_needed'
         : 'not_needed',
       calendarSyncNote: '',
+      ...(cleanEfetivo ? { efetivo: cleanEfetivo } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1414,6 +1570,7 @@ export async function updatePermutaRecord(
     responseNote?: string;
     calendarSyncStatus?: PermutaCalendarSyncStatus;
     calendarSyncNote?: string;
+    acknowledgedByLegendas?: string[];
   }
 ): Promise<void> {
   const path = `permutas/${id}`;
@@ -1434,6 +1591,15 @@ export async function updatePermutaRecord(
       payload.calendarSyncStatus = updates.calendarSyncStatus;
     if (updates.calendarSyncNote !== undefined)
       payload.calendarSyncNote = updates.calendarSyncNote.trim().slice(0, 300);
+    if (updates.acknowledgedByLegendas !== undefined) {
+      payload.acknowledgedByLegendas = Array.from(
+        new Set(
+          updates.acknowledgedByLegendas
+            .map((v) => v.trim().toUpperCase().slice(0, 8))
+            .filter(Boolean)
+        )
+      ).slice(0, 4);
+    }
 
     await updateDoc(doc(db, 'permutas', id), payload);
   } catch (err) {
@@ -1507,6 +1673,7 @@ export async function applyPermutaToMonthDays(
 export const ALL_BACKUP_COLLECTIONS = [
   'settings',
   'service_24h',
+  'efetivos',
   'roster',
   'roster_private',
   'roster_history',
@@ -1528,6 +1695,7 @@ export type BackupCollectionName = (typeof ALL_BACKUP_COLLECTIONS)[number];
 export type RestorableCollectionName =
   | 'settings'
   | 'service_24h'
+  | 'efetivos'
   | 'roster'
   | 'roster_private'
   | 'roster_history'
@@ -1556,6 +1724,9 @@ function sanitizeRosterChangePatch(
   }
   if (raw.crtecCode !== undefined) {
     clean.crtecCode = raw.crtecCode.trim().slice(0, 10);
+  }
+  if (raw.efetivo !== undefined) {
+    clean.efetivo = normalizeEfetivo(raw.efetivo);
   }
   return clean;
 }
@@ -1825,7 +1996,7 @@ export async function applyRosterChangesToBase(
       grad: updated.grad.trim().slice(0, 20),
       esp: updated.esp.trim().slice(0, 20),
       ant: Number(updated.ant),
-      crtecCode: (updated.crtecCode || cleanLegenda).trim().slice(0, 10),
+      crtecCode: cleanLegenda,
       active: effectiveActive,
       role: resolvedRole,
       sup: updated.sup !== false,
@@ -1978,6 +2149,7 @@ function deserializeFirestoreValue(value: unknown): unknown {
 const CORE_EXPORT_COLLECTIONS = new Set<string>([
   'settings',
   'service_24h',
+  'efetivos',
   'roster',
   'roster_private',
   'team_members',
@@ -2146,19 +2318,13 @@ export async function restoreDatabaseBackup(
   };
 }
 
-export function subscribeMaintenanceMode(
-  onChange: (enabled: boolean) => void
-): () => void {
-  const ref = doc(db, 'system', 'maintenance');
-  return onSnapshot(
-    ref,
-    (snap) => {
-      onChange(snap.exists() && snap.data()?.enabled === true);
-    },
-    () => {
-      onChange(false);
-    }
-  );
+export async function fetchMaintenanceMode(): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'system', 'maintenance'));
+    return snap.exists() && snap.data()?.enabled === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function setMaintenanceMode(

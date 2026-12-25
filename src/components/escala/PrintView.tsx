@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FileText, Moon, Printer, Table2 } from 'lucide-react';
-import type {
-  GlobalSettings,
-  MonthlySchedule,
-  RosterFull,
-  Service24hConfig,
-  UnavailabilityRecord,
+import {
+  normalizeEfetivo,
+  type GlobalSettings,
+  type MonthlySchedule,
+  type RosterFull,
+  type Service24hConfig,
+  type UnavailabilityRecord,
 } from '../../types/escala';
 import {
   computeMemberStats,
@@ -34,6 +35,17 @@ interface PrintViewProps {
   settings: GlobalSettings;
   service24hConfig: Service24hConfig;
   unavailabilities: UnavailabilityRecord[];
+  turno1Label?: string;
+  turno2Label?: string;
+  turno1EfetivoId?: string;
+  turno2EfetivoId?: string;
+}
+
+const CIVIL_GRADUATIONS = new Set(['CV', 'SC']);
+
+function getSafeAnt(ant: number | undefined): number {
+  const n = Number(ant);
+  return Number.isFinite(n) && n > 0 ? n : 9999;
 }
 
 function formatChPt(val: number): string {
@@ -42,23 +54,6 @@ function formatChPt(val: number): string {
     return String(Math.round(rounded));
   }
   return rounded.toFixed(1).replace('.', ',');
-}
-
-function formatTurnoRange(start: string, durationHrs: number): string {
-  const match = (start || '06:30').trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!match) return `${start || '06:30'} às ${start || '06:30'}`;
-  const startH = Number(match[1]);
-  const startM = Number(match[2]);
-  const startTotal = startH * 60 + startM;
-  const durMin = Math.round((durationHrs || 24) * 60);
-  const endTotal = ((startTotal + durMin) % (24 * 60) + 24 * 60) % (24 * 60);
-  const endH = String(Math.floor(endTotal / 60)).padStart(2, '0');
-  const endM = String(endTotal % 60).padStart(2, '0');
-  const startStr = `${String(startH).padStart(2, '0')}:${String(startM).padStart(
-    2,
-    '0'
-  )}`;
-  return `${startStr} às ${endH}:${endM}`;
 }
 
 function formatShortBrDate(iso: string): string {
@@ -73,6 +68,10 @@ export const PrintView: React.FC<PrintViewProps> = ({
   settings,
   service24hConfig,
   unavailabilities,
+  turno1Label = 'IOP',
+  turno2Label = 'COM',
+  turno1EfetivoId = '',
+  turno2EfetivoId = '',
 }) => {
   const [printDoc, setPrintDoc] = useState<
     'escala' | 'etapas' | 'adicional_noturno'
@@ -84,23 +83,34 @@ export const PrintView: React.FC<PrintViewProps> = ({
     getTodayIsoDate()
   );
   const [nightSignerKey, setNightSignerKey] =
-    useState<NightShiftSignerKey>('chTiop');
+    useState<NightShiftSignerKey>('chTcst');
 
-  // Identify CV (civil) supervisors who actually pulled duty shifts in this month
+  const turno1EfetivoNorm = normalizeEfetivo(turno1EfetivoId);
+  const turno2EfetivoNorm = normalizeEfetivo(turno2EfetivoId);
+
+  // Identify CV / SC (civil) supervisors who actually pulled duty shifts in this month
   const cvDutySupervisors = useMemo(() => {
     const byId = new Map<string, RosterFull>();
+    const byEfetivoLeg = new Map<string, RosterFull>();
     const byLegenda = new Map<string, RosterFull>();
+
+    const prefer = (existing: RosterFull | undefined, candidate: RosterFull) =>
+      !existing ||
+      (isRosterMemberActive(candidate) && !isRosterMemberActive(existing));
 
     for (const m of roster) {
       byId.set(m.id, m);
       const leg = m.legenda.trim().toUpperCase();
       if (!leg) continue;
-      const existing = byLegenda.get(leg);
-      if (
-        !existing ||
-        (isRosterMemberActive(m) && !isRosterMemberActive(existing))
-      ) {
+      if (prefer(byLegenda.get(leg), m)) {
         byLegenda.set(leg, m);
+      }
+      const ef = normalizeEfetivo(m.efetivo);
+      if (ef) {
+        const key = `${ef}::${leg}`;
+        if (prefer(byEfetivoLeg.get(key), m)) {
+          byEfetivoLeg.set(key, m);
+        }
       }
     }
 
@@ -110,14 +120,20 @@ export const PrintView: React.FC<PrintViewProps> = ({
     const recordShift = (
       day: number,
       rawLegenda: string,
-      rawMemberId?: string
+      rawMemberId: string | undefined,
+      efetivoNorm: string
     ) => {
       const leg = (rawLegenda || '').trim().toUpperCase();
       const member =
         (rawMemberId ? byId.get(rawMemberId) : undefined) ||
+        (efetivoNorm && leg
+          ? byEfetivoLeg.get(`${efetivoNorm}::${leg}`)
+          : undefined) ||
         (leg ? byLegenda.get(leg) : undefined);
       if (!member) return;
-      if (member.grad.trim().toUpperCase() !== 'CV') return;
+      if (!CIVIL_GRADUATIONS.has((member.grad || '').trim().toUpperCase())) {
+        return;
+      }
 
       memberById.set(member.id, member);
       const set = daysByMemberId.get(member.id) || new Set<number>();
@@ -127,10 +143,10 @@ export const PrintView: React.FC<PrintViewProps> = ({
 
     for (const d of schedule.days) {
       if ((d.turno1 || '').trim() || d.turno1MemberId) {
-        recordShift(d.day, d.turno1, d.turno1MemberId);
+        recordShift(d.day, d.turno1, d.turno1MemberId, turno1EfetivoNorm);
       }
       if ((d.turno2 || '').trim() || d.turno2MemberId) {
-        recordShift(d.day, d.turno2, d.turno2MemberId);
+        recordShift(d.day, d.turno2, d.turno2MemberId, turno2EfetivoNorm);
       }
     }
 
@@ -146,14 +162,13 @@ export const PrintView: React.FC<PrintViewProps> = ({
     }
 
     list.sort((a, b) => {
-      const antDiff =
-        (Number(a.member.ant) || 999) - (Number(b.member.ant) || 999);
+      const antDiff = getSafeAnt(a.member.ant) - getSafeAnt(b.member.ant);
       if (antDiff !== 0) return antDiff;
       return a.member.nomeGuerra.localeCompare(b.member.nomeGuerra);
     });
 
     return list;
-  }, [roster, schedule.days]);
+  }, [roster, schedule.days, turno1EfetivoNorm, turno2EfetivoNorm]);
 
   useEffect(() => {
     if (cvDutySupervisors.length === 0) {
@@ -186,9 +201,16 @@ export const PrintView: React.FC<PrintViewProps> = ({
           m.sup !== false &&
           m.legenda.trim() !== ''
       )
-      .sort((a, b) =>
-        a.legenda.trim().toUpperCase().localeCompare(b.legenda.trim().toUpperCase())
-      );
+      .sort((a, b) => {
+        const legDiff = a.legenda
+          .trim()
+          .toUpperCase()
+          .localeCompare(b.legenda.trim().toUpperCase());
+        if (legDiff !== 0) return legDiff;
+        const antDiff = getSafeAnt(a.ant) - getSafeAnt(b.ant);
+        if (antDiff !== 0) return antDiff;
+        return a.nomeGuerra.localeCompare(b.nomeGuerra);
+      });
   }, [roster]);
 
   const expedienteSupervisors = useMemo(
@@ -196,11 +218,11 @@ export const PrintView: React.FC<PrintViewProps> = ({
     [activeSupervisors]
   );
 
-  // Compute daily EXPEDIENTE list (non-Fixo, no direct unavailability, not on 24h duty, weekdays excl. holidays)
+  // Compute daily EXPEDIENTE list across both teams (non-Fixo, no direct unavailability, not on 24h duty, weekdays excl. holidays)
   const dailyExpediente = useMemo(() => {
     const byDay = new Map<number, string[]>();
-    const expDaysByLeg = new Map<string, number>();
-    const expHoursByLeg = new Map<string, number>();
+    const expDaysByMemberId = new Map<string, number>();
+    const expHoursByMemberId = new Map<string, number>();
 
     for (const d of schedule.days) {
       const wd = getWeekdayNumber(schedule.year, schedule.month, d.day);
@@ -214,13 +236,28 @@ export const PrintView: React.FC<PrintViewProps> = ({
       }
 
       const iso = formatIsoDate(schedule.year, schedule.month, d.day);
-      const turnoLeg = (d.turno1 || '').trim().toUpperCase();
+      const turno1Leg = (d.turno1 || '').trim().toUpperCase();
+      const turno2Leg = (d.turno2 || '').trim().toUpperCase();
       const dayHours = getExpedienteHoursForWeekday(wd, service24hConfig);
       const legs: string[] = [];
 
       for (const m of expedienteSupervisors) {
         const leg = m.legenda.trim().toUpperCase();
-        if (!leg || leg === turnoLeg) continue;
+        if (!leg) continue;
+
+        const mEfetivo = normalizeEfetivo(m.efetivo);
+        const onTurno1 = d.turno1MemberId
+          ? d.turno1MemberId === m.id
+          : Boolean(turno1Leg) &&
+            leg === turno1Leg &&
+            (!turno1EfetivoNorm || mEfetivo === turno1EfetivoNorm);
+        const onTurno2 = d.turno2MemberId
+          ? d.turno2MemberId === m.id
+          : Boolean(turno2Leg) &&
+            leg === turno2Leg &&
+            (!turno2EfetivoNorm || mEfetivo === turno2EfetivoNorm);
+
+        if (onTurno1 || onTurno2) continue;
 
         const isDirectUnavail = unavailabilities.some(
           (u) =>
@@ -232,14 +269,17 @@ export const PrintView: React.FC<PrintViewProps> = ({
         if (isDirectUnavail) continue;
 
         legs.push(leg);
-        expDaysByLeg.set(leg, (expDaysByLeg.get(leg) || 0) + 1);
-        expHoursByLeg.set(leg, (expHoursByLeg.get(leg) || 0) + dayHours);
+        expDaysByMemberId.set(m.id, (expDaysByMemberId.get(m.id) || 0) + 1);
+        expHoursByMemberId.set(
+          m.id,
+          (expHoursByMemberId.get(m.id) || 0) + dayHours
+        );
       }
 
       byDay.set(d.day, legs);
     }
 
-    return { byDay, expDaysByLeg, expHoursByLeg };
+    return { byDay, expDaysByMemberId, expHoursByMemberId };
   }, [
     schedule.days,
     schedule.year,
@@ -247,15 +287,54 @@ export const PrintView: React.FC<PrintViewProps> = ({
     expedienteSupervisors,
     unavailabilities,
     service24hConfig,
+    turno1EfetivoNorm,
+    turno2EfetivoNorm,
+  ]);
+
+  // Compute daily FORA (indisponíveis) list across both teams
+  const dailyFora = useMemo(() => {
+    const byDay = new Map<number, string[]>();
+    for (const d of schedule.days) {
+      const iso = formatIsoDate(schedule.year, schedule.month, d.day);
+      const legs: string[] = [];
+      for (const m of activeSupervisors) {
+        const leg = m.legenda.trim().toUpperCase();
+        if (!leg) continue;
+        const isDirectUnavail = unavailabilities.some(
+          (u) =>
+            isUnavailabilityActive(u) &&
+            matchesUnavailabilityMember(u, leg, m.id) &&
+            u.startDate <= iso &&
+            iso <= u.endDate
+        );
+        if (isDirectUnavail && !legs.includes(leg)) {
+          legs.push(leg);
+        }
+      }
+      byDay.set(d.day, legs);
+    }
+    return byDay;
+  }, [
+    schedule.days,
+    schedule.year,
+    schedule.month,
+    activeSupervisors,
+    unavailabilities,
   ]);
 
   const sortedStats = useMemo(() => {
-    const raw = computeMemberStats(schedule, roster, settings);
+    const raw = computeMemberStats(schedule, roster, settings, {
+      dualTeamMode: true,
+      turno2EfetivoId: turno2EfetivoNorm || undefined,
+    });
     return [...raw]
       .map((st) => {
-        const leg = st.legenda.trim().toUpperCase();
-        const expDays = dailyExpediente.expDaysByLeg.get(leg) || 0;
-        const expHours = dailyExpediente.expHoursByLeg.get(leg) || 0;
+        const expDays = st.memberId
+          ? dailyExpediente.expDaysByMemberId.get(st.memberId) || 0
+          : 0;
+        const expHours = st.memberId
+          ? dailyExpediente.expHoursByMemberId.get(st.memberId) || 0
+          : 0;
         const totalHours = st.scheduledShifts * settings.chTurno + expHours;
         return {
           ...st,
@@ -263,43 +342,36 @@ export const PrintView: React.FC<PrintViewProps> = ({
           totalHours,
         };
       })
-      .sort((a, b) =>
-        a.legenda.trim().toUpperCase().localeCompare(b.legenda.trim().toUpperCase())
-      );
-  }, [schedule, roster, settings, dailyExpediente]);
+      .sort((a, b) => {
+        const legDiff = a.legenda
+          .trim()
+          .toUpperCase()
+          .localeCompare(b.legenda.trim().toUpperCase());
+        if (legDiff !== 0) return legDiff;
+        const antDiff = getSafeAnt(a.ant) - getSafeAnt(b.ant);
+        if (antDiff !== 0) return antDiff;
+        return a.nomeGuerra.localeCompare(b.nomeGuerra);
+      });
+  }, [schedule, roster, settings, dailyExpediente, turno2EfetivoNorm]);
+
+  const efetivoTotal = useMemo(
+    () =>
+      activeSupervisors.length > 0
+        ? activeSupervisors.length
+        : settings.efetivoTiop,
+    [activeSupervisors.length, settings.efetivoTiop]
+  );
 
   const efetivoEscala = useMemo(
     () => sortedStats.filter((st) => st.scheduledShifts > 0).length,
     [sortedStats]
   );
 
-  const totalScheduledShifts = useMemo(
-    () => sortedStats.reduce((sum, st) => sum + st.scheduledShifts, 0),
-    [sortedStats]
-  );
-
-  const mediaMensal = useMemo(() => {
-    if (efetivoEscala <= 0) return 0;
-    return Math.round(totalScheduledShifts / efetivoEscala);
-  }, [totalScheduledShifts, efetivoEscala]);
-
-  const totalHoraInstrucao = useMemo(() => {
-    const totalInstDays = sortedStats.reduce((sum, st) => sum + st.instDays, 0);
-    return (totalInstDays * (settings.chInst || 0))
-      .toFixed(1)
-      .replace('.', ',');
-  }, [sortedStats, settings.chInst]);
-
-  const turnoRange = useMemo(
-    () => formatTurnoRange(settings.turnoInicio, settings.turnoDuracaoHrs),
-    [settings.turnoInicio, settings.turnoDuracaoHrs]
-  );
-
   const escalanteLabel = useMemo(() => {
     const activeEscalantes = roster
       .filter((m) => isRosterMemberActive(m) && m.role === 'admin')
       .sort((a, b) => {
-        const antDiff = (Number(a.ant) || 999) - (Number(b.ant) || 999);
+        const antDiff = getSafeAnt(a.ant) - getSafeAnt(b.ant);
         if (antDiff !== 0) return antDiff;
         return a.nomeGuerra.localeCompare(b.nomeGuerra);
       });
@@ -373,11 +445,11 @@ export const PrintView: React.FC<PrintViewProps> = ({
   }, [activeSupervisors, unavailabilities, schedule.year, schedule.month, schedule.daysInMonth]);
 
   const totalDays = schedule.days.length;
-  // Reserve 15 rows for SUP/SVC/EXP/CH (matching official layout), shrinking gracefully if needed
+  // Reserve rows for SUP/SVC/EXP/CH (fitting all supervisors while preserving space for Observações)
   const summarySlotCount = useMemo(() => {
-    const minObsBodyRows = 6;
-    const maxSummaryRows = Math.max(sortedStats.length, totalDays - minObsBodyRows - 1);
-    return Math.min(maxSummaryRows, Math.max(sortedStats.length, Math.min(15, totalDays - 10)));
+    const hardMax = Math.max(1, totalDays - 2);
+    const preferred = Math.max(sortedStats.length, Math.min(15, totalDays - 10));
+    return Math.min(hardMax, preferred);
   }, [sortedStats.length, totalDays]);
 
   const obsRowSpan = Math.max(1, totalDays - summarySlotCount - 1);
@@ -507,7 +579,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
               {cvDutySupervisors.length > 1 && (
                 <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
                   <span className="font-medium text-slate-600">
-                    Supervisor (CV):
+                    Supervisor (SC/CV):
                   </span>
                   <select
                     value={selectedCvEntry.member.id}
@@ -535,6 +607,7 @@ export const PrintView: React.FC<PrintViewProps> = ({
                   aria-label="Selecionar assinatura"
                   className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-800"
                 >
+                  <option value="chTcst">Ch TCST</option>
                   <option value="chTiop">Ch TIOP</option>
                   <option value="chSti">Ch STI</option>
                   <option value="chCtr">Ch CTR</option>
@@ -584,6 +657,8 @@ export const PrintView: React.FC<PrintViewProps> = ({
           schedule={schedule}
           roster={roster}
           settings={settings}
+          turno1EfetivoId={turno1EfetivoId}
+          turno2EfetivoId={turno2EfetivoId}
         />
       ) : printDoc === 'adicional_noturno' ? (
         selectedCvEntry ? (
@@ -604,9 +679,9 @@ export const PrintView: React.FC<PrintViewProps> = ({
               Não há funcionário civil de serviço neste mês
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Nenhum supervisor com graduação <strong>CV</strong> possui serviço
-              lançado na competência selecionada para gerar o relatório de
-              Adicional Noturno.
+              Nenhum supervisor com graduação <strong>SC</strong> ou{' '}
+              <strong>CV</strong> possui serviço lançado na competência
+              selecionada para gerar o relatório de Adicional Noturno.
             </p>
           </div>
         )
@@ -633,21 +708,23 @@ export const PrintView: React.FC<PrintViewProps> = ({
             SUBDIVISÃO DE TECNOLOGIA DA INFORMAÇÃO
           </div>
           <div className="text-[9.5px] font-bold uppercase underline underline-offset-2 mt-0.5">
-            ESCALA DE SUPERVISOR TÉCNICO - TIOP
+            ESCALA DE SUPERVISOR DE DIA À TCST
           </div>
         </div>
 
-        {/* Main Official Bordered Table (8 unified columns) */}
+        {/* Main Official Bordered Table (10 unified columns: Dia, Sem, COM, IOP, EXP, FORA, SUP, SVC, EXP, CH) */}
         <table className="w-full table-fixed border-collapse border-[1.5px] border-black text-[9.5px] leading-tight">
           <colgroup>
-            <col className="w-[7%]" />
-            <col className="w-[12%]" />
-            <col className="w-[21%]" />
-            <col className="w-[20%]" />
-            <col className="w-[10%]" />
-            <col className="w-[10%]" />
-            <col className="w-[10%]" />
-            <col className="w-[10%]" />
+            <col className="w-[5.5%]" />
+            <col className="w-[10.5%]" />
+            <col className="w-[10.5%]" />
+            <col className="w-[10.5%]" />
+            <col className="w-[13.5%]" />
+            <col className="w-[13.5%]" />
+            <col className="w-[9%]" />
+            <col className="w-[9%]" />
+            <col className="w-[9%]" />
+            <col className="w-[9%]" />
           </colgroup>
           <tbody>
             {/* Header Row 1 */}
@@ -660,26 +737,27 @@ export const PrintView: React.FC<PrintViewProps> = ({
                 {(settings.calLocal || 'CINDACTA I').toUpperCase()}
               </td>
               <td
-                colSpan={2}
+                colSpan={4}
                 className="border border-black px-1 py-[2px] text-center font-bold uppercase"
               >
                 ESCALA DO PERÍODO DE
               </td>
               <td
                 colSpan={4}
-                rowSpan={3}
+                rowSpan={2}
                 className="border border-black px-1.5 pt-5 pb-1 text-center align-bottom text-[8.5px] leading-snug"
               >
-                <div className="font-normal">{settings.chTiop || '—'}</div>
-                <div className="font-normal">Ch TIOP</div>
+                <div className="font-normal">{settings.chTcst || '—'}</div>
+                <div className="font-normal">Chefe da TCST</div>
               </td>
             </tr>
 
             {/* Header Row 2 */}
             <tr>
               <td
-                colSpan={2}
-                className="border border-black px-1 py-[2px] text-center font-bold tabular-nums"
+                colSpan={4}
+                rowSpan={2}
+                className="border border-black px-1 py-[3px] text-center font-bold text-[10.5px] align-middle tabular-nums"
               >
                 {periodLabel}
               </td>
@@ -693,11 +771,13 @@ export const PrintView: React.FC<PrintViewProps> = ({
               >
                 LOCALIDADE
               </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                EFETIVO TOTAL
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                EFETIVO ESCALA
+              <td
+                colSpan={4}
+                rowSpan={2}
+                className="border border-black px-1.5 pt-5 pb-1 text-center align-bottom text-[8.5px] leading-snug"
+              >
+                <div className="font-normal">{settings.chTiop || '—'}</div>
+                <div className="font-normal">Chefe da TIOP</div>
               </td>
             </tr>
 
@@ -709,19 +789,17 @@ export const PrintView: React.FC<PrintViewProps> = ({
               >
                 BRASÍLIA
               </td>
-              <td className="border border-black px-1 py-[2px] text-center tabular-nums">
-                {settings.efetivoTiop}
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center tabular-nums">
-                {efetivoEscala}
+              <td
+                colSpan={2}
+                className="border border-black px-1 py-[2px] text-center font-bold uppercase"
+              >
+                EFETIVO TOTAL
               </td>
               <td
-                colSpan={4}
-                rowSpan={3}
-                className="border border-black px-1.5 pt-5 pb-1 text-center align-bottom text-[8.5px] leading-snug"
+                colSpan={2}
+                className="border border-black px-1 py-[2px] text-center font-bold uppercase"
               >
-                <div className="font-normal">{settings.chSti || '—'}</div>
-                <div className="font-normal">Ch STI</div>
+                EFETIVO ESCALA
               </td>
             </tr>
 
@@ -729,52 +807,43 @@ export const PrintView: React.FC<PrintViewProps> = ({
             <tr>
               <td
                 colSpan={2}
-                className="border border-black px-1 py-[2px] text-center font-bold uppercase"
+                rowSpan={2}
+                className="border border-black px-1 py-1 text-center align-middle text-[8.5px] font-semibold leading-tight uppercase"
               >
-                ESCALA
+                SUPERVISOR DE DIA À TCST
               </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                MÉDIA MENSAL
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                HORA INSTRUÇÃO
-              </td>
-            </tr>
-
-            {/* Header Row 6 */}
-            <tr>
               <td
                 colSpan={2}
-                rowSpan={2}
-                className="border border-black px-1 py-1 text-center align-middle text-[8.5px] leading-tight"
+                className="border border-black px-1 py-[2px] text-center tabular-nums"
               >
-                SUPERVISOR TÉCNICO
-                <br />
-                DO SAGITARIO
+                {efetivoTotal}
               </td>
-              <td className="border border-black px-1 py-[2px] text-center tabular-nums">
-                {mediaMensal}
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center tabular-nums">
-                {totalHoraInstrucao}
-              </td>
-            </tr>
-
-            {/* Header Row 7 */}
-            <tr>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                ESCALANTE
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center truncate">
-                {escalanteLabel}
+              <td
+                colSpan={2}
+                className="border border-black px-1 py-[2px] text-center tabular-nums"
+              >
+                {efetivoEscala}
               </td>
               <td
                 colSpan={4}
                 rowSpan={2}
                 className="border border-black px-1.5 pt-5 pb-1 text-center align-bottom text-[8.5px] leading-snug"
               >
-                <div className="font-normal">{settings.chDt || '—'}</div>
-                <div className="font-normal">Ch DT</div>
+                <div className="font-normal">{settings.chCtr || '—'}</div>
+                <div className="font-normal">Chefe da CTR</div>
+              </td>
+            </tr>
+
+            {/* Header Row 6 */}
+            <tr>
+              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase text-[9px]">
+                ESCALANTE
+              </td>
+              <td
+                colSpan={3}
+                className="border border-black px-1 py-[2px] text-center truncate"
+              >
+                {escalanteLabel}
               </td>
             </tr>
 
@@ -788,32 +857,56 @@ export const PrintView: React.FC<PrintViewProps> = ({
                 {monthAbbrYear}
               </td>
               <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                TURNO
+                {turno2Label.toUpperCase()}
+              </td>
+              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
+                {turno1Label.toUpperCase()}
               </td>
               <td
                 rowSpan={2}
                 className="border border-black px-1 py-[2px] text-center font-bold uppercase align-middle leading-tight"
               >
-                EXPEDIENTE
+                EXP
+              </td>
+              <td
+                rowSpan={2}
+                className="border border-black px-1 py-[2px] text-center font-bold uppercase align-middle leading-tight"
+              >
+                FORA
+              </td>
+              <td
+                rowSpan={2}
+                className="border border-black px-1 py-[2px] text-center font-bold uppercase align-middle"
+              >
+                SUP
+              </td>
+              <td
+                rowSpan={2}
+                className="border border-black px-1 py-[2px] text-center font-bold uppercase align-middle"
+              >
+                SVC
+              </td>
+              <td
+                rowSpan={2}
+                className="border border-black px-1 py-[2px] text-center font-bold uppercase align-middle"
+              >
+                EXP
+              </td>
+              <td
+                rowSpan={2}
+                className="border border-black px-1 py-[2px] text-center font-bold uppercase align-middle"
+              >
+                CH
               </td>
             </tr>
 
             {/* Subheader Row Bottom */}
             <tr>
               <td className="border border-black px-1 py-[2px] text-center font-bold tabular-nums">
-                {turnoRange}
+                {settings.turnoDuracaoHrs || 24}h
               </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                SUP
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                SVC
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                EXP
-              </td>
-              <td className="border border-black px-1 py-[2px] text-center font-bold uppercase">
-                CH
+              <td className="border border-black px-1 py-[2px] text-center font-bold tabular-nums">
+                {settings.turnoDuracaoHrs || 24}h
               </td>
             </tr>
 
@@ -832,6 +925,9 @@ export const PrintView: React.FC<PrintViewProps> = ({
               const expLegendas = dailyExpediente.byDay.get(d.day) || [];
               const expedienteText =
                 expLegendas.length > 0 ? expLegendas.join(' ') : '-';
+              const foraLegendas = dailyFora.get(d.day) || [];
+              const foraText =
+                foraLegendas.length > 0 ? foraLegendas.join(' ') : '-';
               const statRow = idx < sortedStats.length ? sortedStats[idx] : null;
 
               return (
@@ -849,6 +945,11 @@ export const PrintView: React.FC<PrintViewProps> = ({
                   <td
                     className={`border border-black py-[1.5px] px-1 text-center font-bold ${dayBg}`}
                   >
+                    {(d.turno2 || '').trim().toUpperCase()}
+                  </td>
+                  <td
+                    className={`border border-black py-[1.5px] px-1 text-center font-bold ${dayBg}`}
+                  >
                     {(d.turno1 || '').trim().toUpperCase()}
                   </td>
                   <td
@@ -856,8 +957,13 @@ export const PrintView: React.FC<PrintViewProps> = ({
                   >
                     {expedienteText}
                   </td>
+                  <td
+                    className={`border border-black py-[1.5px] px-1 text-center font-semibold tracking-wide ${dayBg}`}
+                  >
+                    {foraText}
+                  </td>
 
-                  {/* Right Side Columns 5..8 */}
+                  {/* Right Side Columns 7..10 */}
                   {idx < summarySlotCount && (
                     <>
                       <td className="border border-black py-[1.5px] px-1 text-center font-bold">

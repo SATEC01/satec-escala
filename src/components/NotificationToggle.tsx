@@ -6,13 +6,14 @@ import {
   Check,
   Loader2,
   Share,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import {
-  disablePushNotifications,
   enablePushNotifications,
   getPushEnvironment,
   subscribeNotificationEvents,
+  subscribePushStateChanged,
   syncPushTokenIfEnabled,
   type ForegroundPushMessage,
   type PushEnvironmentInfo,
@@ -25,6 +26,8 @@ interface NotificationToggleProps {
   memberId?: string;
   userLabel: string;
   onNavigateTab?: (tab: string) => void;
+  onLogNotificationAction?: (message: string) => Promise<void>;
+  onOpenNotificationsTab?: () => void;
 }
 
 export const NotificationToggle: React.FC<NotificationToggleProps> = ({
@@ -34,6 +37,8 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
   memberId,
   userLabel,
   onNavigateTab,
+  onLogNotificationAction,
+  onOpenNotificationsTab,
 }) => {
   const [env, setEnv] = useState<PushEnvironmentInfo>(() =>
     getPushEnvironment()
@@ -82,16 +87,25 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
     };
   }, [onNavigateTab]);
 
-  // Keep permission state fresh when returning from browser settings
+  // Keep permission and local activation state synced across the app and browser settings
   useEffect(() => {
+    const unsubPush = subscribePushStateChanged(refreshEnv);
     const onFocus = () => refreshEnv();
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      unsubPush();
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
-  if (!env.isBrowserSupported && !env.needsIOSInstall) {
-    return null;
-  }
+  const isActive = env.isEnabledLocally && env.permission === 'granted';
+  const isDenied = env.permission === 'denied';
+
+  useEffect(() => {
+    if (isActive && modalOpen) {
+      setModalOpen(false);
+    }
+  }, [isActive, modalOpen]);
 
   const handleEnable = async () => {
     setBusy(true);
@@ -99,10 +113,10 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
     try {
       await enablePushNotifications({ uid, email, legenda, memberId, userLabel });
       refreshEnv();
-      setFeedback({
-        type: 'success',
-        message: 'Notificações ativadas neste dispositivo.',
-      });
+      await onLogNotificationAction?.(
+        'Ativou notificações push neste dispositivo.'
+      );
+      setModalOpen(false);
     } catch (err: unknown) {
       refreshEnv();
       setFeedback({
@@ -117,68 +131,43 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
     }
   };
 
-  const handleDisable = async () => {
-    setBusy(true);
-    setFeedback(null);
-    try {
-      await disablePushNotifications();
-      refreshEnv();
-      setFeedback({
-        type: 'success',
-        message: 'Notificações desativadas neste dispositivo.',
-      });
-    } catch (err: unknown) {
-      setFeedback({
-        type: 'error',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível desativar as notificações.',
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const isActive = env.isEnabledLocally && env.permission === 'granted';
-  const isDenied = env.permission === 'denied';
+  const canShowPromptButton =
+    !isActive && (env.isBrowserSupported || env.needsIOSInstall);
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => {
-          refreshEnv();
-          setFeedback(null);
-          setModalOpen(true);
-        }}
-        title={
-          isActive
-            ? 'Notificações ativas neste dispositivo'
-            : 'Configurar notificações'
-        }
-        aria-label={
-          isActive ? 'Notificações ativas' : 'Configurar notificações'
-        }
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 ${
-          isActive
-            ? 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100'
-            : isDenied
-            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900'
-        }`}
-      >
-        {isActive ? (
-          <BellRing className="w-3.5 h-3.5 text-teal-700" aria-hidden="true" />
-        ) : isDenied ? (
-          <BellOff className="w-3.5 h-3.5 text-rose-600" aria-hidden="true" />
-        ) : (
-          <Bell className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-        )}
-        <span className="hidden sm:inline">
-          {isActive ? 'Avisos ativos' : 'Notificações'}
-        </span>
-      </button>
+      {canShowPromptButton && (
+        <button
+          type="button"
+          onClick={() => {
+            refreshEnv();
+            setFeedback(null);
+            setModalOpen(true);
+          }}
+          title={
+            isDenied
+              ? 'Notificações bloqueadas no navegador — clique para ver como liberar'
+              : 'Ative as notificações para registrar este dispositivo no sistema'
+          }
+          aria-label={
+            isDenied ? 'Avisos bloqueados' : 'Ativar notificações'
+          }
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 ${
+            isDenied
+              ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+              : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+          }`}
+        >
+          {isDenied ? (
+            <BellOff className="w-3.5 h-3.5 text-rose-600" aria-hidden="true" />
+          ) : (
+            <Bell className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+          )}
+          <span className="hidden sm:inline">
+            {isDenied ? 'Avisos bloqueados' : 'Ativar notificações'}
+          </span>
+        </button>
+      )}
 
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-xl border border-teal-200 bg-white shadow-lg p-4 flex items-start gap-3">
@@ -216,7 +205,7 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
         </div>
       )}
 
-      {modalOpen && (
+      {modalOpen && !isActive && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"
@@ -231,13 +220,13 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
               <div className="flex items-center gap-2.5">
                 <div
                   className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
-                    isActive
-                      ? 'bg-teal-50 border-teal-200 text-teal-700'
-                      : 'bg-slate-50 border-slate-200 text-slate-600'
+                    isDenied
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-amber-50 border-amber-200 text-amber-700'
                   }`}
                 >
-                  {isActive ? (
-                    <BellRing className="w-4 h-4" />
+                  {isDenied ? (
+                    <BellOff className="w-4 h-4" />
                   ) : (
                     <Bell className="w-4 h-4" />
                   )}
@@ -247,14 +236,12 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
                     id="push-modal-title"
                     className="text-base font-semibold text-slate-900"
                   >
-                    Notificações do Escala SATEC
+                    Ativar notificações
                   </h3>
                   <p className="text-xs text-slate-500">
-                    {isActive
-                      ? 'Ativadas neste dispositivo'
-                      : isDenied
+                    {isDenied
                       ? 'Bloqueadas nas configurações do navegador'
-                      : 'Desativadas neste dispositivo'}
+                      : 'Dispositivo ainda não registrado no sistema'}
                   </p>
                 </div>
               </div>
@@ -269,8 +256,10 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Ative para receber avisos e lembretes importantes da Escala SATEC
-              diretamente neste dispositivo. Você pode desativar quando quiser.
+              Ative para registrar este dispositivo no Escala SATEC e receber
+              avisos de serviços, escalas e permutas. Depois de ativado, todo o
+              controle e escolha de quais avisos receber fica na aba{' '}
+              <strong>Notificações</strong>.
             </p>
 
             {env.needsIOSInstall ? (
@@ -317,31 +306,33 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
-              >
-                Fechar
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {onOpenNotificationsTab ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalOpen(false);
+                    onOpenNotificationsTab();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-lg cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Ir para aba Notificações</span>
+                </button>
+              ) : (
+                <span />
+              )}
 
-              {!env.needsIOSInstall && env.hasVapidKey && !isDenied && (
-                isActive ? (
-                  <button
-                    type="button"
-                    onClick={handleDisable}
-                    disabled={busy}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer disabled:opacity-60"
-                  >
-                    {busy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <BellOff className="w-3.5 h-3.5" />
-                    )}
-                    <span>Desativar neste dispositivo</span>
-                  </button>
-                ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  Fechar
+                </button>
+
+                {!env.needsIOSInstall && env.hasVapidKey && !isDenied && (
                   <button
                     type="button"
                     onClick={handleEnable}
@@ -355,8 +346,8 @@ export const NotificationToggle: React.FC<NotificationToggleProps> = ({
                     )}
                     <span>Ativar notificações</span>
                   </button>
-                )
-              )}
+                )}
+              </div>
             </div>
           </div>
         </div>

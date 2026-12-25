@@ -15,6 +15,8 @@ interface PermutaImpactStripProps {
   mode: 'preview' | 'applied';
   /** Optional subject label when shown to an admin inspecting another supervisor */
   subjectName?: string;
+  /** Optional schedule slot (1 = turno1, 2 = turno2) to isolate dual-team schedules */
+  slot?: 1 | 2;
 }
 
 const MONTH_SHORT_LOWER_PT = [
@@ -64,6 +66,7 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
   months,
   mode,
   subjectName,
+  slot,
 }) => {
   const leg = viewerLegenda.trim().toUpperCase();
 
@@ -108,7 +111,13 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
       for (const row of m.days) {
         const t1 = row.turno1.trim().toUpperCase();
         const t2 = row.turno2.trim().toUpperCase();
-        if (t1 === leg || t2 === leg) {
+        const matches =
+          slot === 1
+            ? t1 === leg
+            : slot === 2
+            ? t2 === leg
+            : t1 === leg || t2 === leg;
+        if (matches) {
           allDatesSet.add(formatIsoDate(m.year, m.month, row.day));
         }
       }
@@ -127,7 +136,7 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
       (d) => d > minSwapIso && d < maxSwapIso
     );
 
-    // Check if the entering shift creates a consecutive shift (dobra)
+    // Check if the entering shift creates a consecutive shift (dobra) or short rest (< 2 days)
     const resultingShiftSet = new Set(otherShiftIsos);
     if (enterIso) resultingShiftSet.add(enterIso);
 
@@ -135,6 +144,11 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
       enterIso &&
         (resultingShiftSet.has(addDaysIso(enterIso, -1)) ||
           resultingShiftSet.has(addDaysIso(enterIso, 1)))
+    );
+    const hasShortRest = Boolean(
+      enterIso &&
+        (resultingShiftSet.has(addDaysIso(enterIso, -2)) ||
+          resultingShiftSet.has(addDaysIso(enterIso, 2)))
     );
 
     // Build chronological node list
@@ -220,11 +234,12 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
       showMonthLabel,
       sentence,
       hasDobra,
+      hasShortRest,
       hasBetween: betweenIsos.length > 0,
       leaveIso,
       enterIso,
     };
-  }, [leg, permuta, months, mode]);
+  }, [leg, permuta, months, mode, slot]);
 
   if (!analysis) return null;
 
@@ -257,9 +272,11 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
               ? 'Depois'
               : 'Escalado';
 
+          const hasRestAlert = analysis.hasDobra || analysis.hasShortRest;
+
           const tileClass =
             node.kind === 'enter'
-              ? analysis.hasDobra
+              ? hasRestAlert
                 ? 'border-amber-500 bg-amber-50 text-amber-950'
                 : 'border-teal-600 bg-teal-50 text-teal-950'
               : node.kind === 'leave'
@@ -268,7 +285,7 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
 
           const labelClass =
             node.kind === 'enter'
-              ? analysis.hasDobra
+              ? hasRestAlert
                 ? 'text-amber-700 font-semibold'
                 : 'text-teal-700 font-semibold'
               : node.kind === 'leave'
@@ -332,6 +349,12 @@ export const PermutaImpactStrip: React.FC<PermutaImpactStripProps> = ({
           <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
             <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>Atenção: gera dobra (dias seguidos)</span>
+          </span>
+        )}
+        {!analysis.hasDobra && analysis.hasShortRest && (
+          <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+            <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>Atenção: folga inferior a 2 dias</span>
           </span>
         )}
       </div>

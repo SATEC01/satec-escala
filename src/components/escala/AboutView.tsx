@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Info,
   Lock,
+  Printer,
   Server,
   Share2,
   ShieldCheck,
@@ -54,6 +55,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
     { id: 'regras', label: 'Regras e cálculos' },
     { id: 'permutas', label: 'Permutas' },
     { id: 'efetivo', label: 'Efetivo e histórico' },
+    { id: 'impressao', label: 'Impressão' },
     { id: 'notificacoes', label: 'Notificações' },
     { id: 'dicas', label: 'App e backup' },
     ...(isSuperAdmin
@@ -82,8 +84,9 @@ export const AboutView: React.FC<AboutViewProps> = ({
               </p>
               <p className="text-xs text-slate-600 mt-1.5 leading-relaxed max-w-2xl">
                 Guia de referência rápida sobre o funcionamento, regras de
-                cálculo e rotinas operacionais da escala de serviço 24h da
-                SATEC.
+                cálculo e rotinas operacionais da escala de serviço 24h de
+                Supervisor de Dia à TCST (efetivos <strong>SUP COM</strong> e{' '}
+                <strong>SUP IOP</strong>).
               </p>
             </div>
           </div>
@@ -151,11 +154,12 @@ export const AboutView: React.FC<AboutViewProps> = ({
                 </td>
                 <td className="py-3 px-5 text-slate-600 leading-relaxed">
                   Consulta seus serviços na <strong>Home</strong> e na{' '}
-                  <strong>Escala Mensal</strong>, informa e edita suas próprias{' '}
-                  <strong>Indisponibilidades</strong>, solicita e aceita{' '}
-                  <strong>Permutas</strong>, registra ciência de permutas
-                  executadas pelo escalante e visualiza as abas{' '}
-                  <strong>Publicar</strong>, <strong>Impressão</strong> e{' '}
+                  <strong>Escala</strong>, informa e edita suas próprias{' '}
+                  <strong>Indisponibilidades</strong>, solicita{' '}
+                  <strong>Permutas</strong> (para análise da chefia), registra{' '}
+                  <strong>ciência</strong> de permutas aprovadas ou recusadas,
+                  gerencia suas preferências em <strong>Notificações</strong> e
+                  visualiza as abas <strong>Impressão</strong> e{' '}
                   <strong>Configurações</strong> (somente leitura).
                 </td>
               </tr>
@@ -169,14 +173,15 @@ export const AboutView: React.FC<AboutViewProps> = ({
                   )}
                 </td>
                 <td className="py-3 px-5 text-slate-600 leading-relaxed">
-                  Possui todas as funções do Supervisor, além de usar a{' '}
-                  <strong>Prévia</strong> (planejamento de 12 meses), criar ou
-                  excluir a última competência mensal, definir cotas no{' '}
-                  <strong>Quantitativo</strong>, montar e editar a{' '}
-                  <strong>Escala Mensal</strong>, gerenciar indisponibilidades da
-                  equipe, executar ou desfazer permutas, publicar no{' '}
-                  <strong>CRTEC / Google Agenda</strong> e ajustar parâmetros da
-                  unidade e do Serviço 24h.
+                  Possui todas as funções do Supervisor para o seu efetivo (
+                  <strong>SUP COM</strong> ou <strong>SUP IOP</strong>), além de
+                  usar a <strong>Prévia</strong> (planejamento de 12 meses),
+                  criar ou excluir a última competência mensal, definir cotas no{' '}
+                  <strong>Quantitativo</strong>, montar e editar a escala em{' '}
+                  <strong>Escalar</strong>, gerenciar indisponibilidades da
+                  equipe, <strong>aprovar, recusar ou desfazer permutas</strong>{' '}
+                  solicitadas, publicar no <strong>Google Agenda</strong> e
+                  ajustar parâmetros da unidade e do Serviço 24h.
                 </td>
               </tr>
               <tr className={isSuperAdmin ? 'bg-teal-50/40' : ''}>
@@ -191,9 +196,9 @@ export const AboutView: React.FC<AboutViewProps> = ({
                 <td className="py-3 px-5 text-slate-600 leading-relaxed">
                   Acesso integral ao sistema: tudo do Escalante, mais cadastro,
                   edição, ordenação de antiguidade e exclusão lógica de usuários,
-                  gestão de <strong>Movimentações Programadas</strong>,{' '}
+                  gestão de <strong>Alterações Programadas</strong> do efetivo,{' '}
                   <strong>Backup / Restauração</strong> da base de dados e
-                  auditoria na aba <strong>Logs</strong>.
+                  auditoria completa na aba <strong>Logs</strong>.
                 </td>
               </tr>
             </tbody>
@@ -260,20 +265,22 @@ export const AboutView: React.FC<AboutViewProps> = ({
               aberto preservando o que já foi escolhido, respeitando
               indisponibilidades, vésperas, folga mínima (inclusive nos
               primeiros dias após a virada do mês) e equilíbrio de fins de
-              semana (sábados e domingos).
+              semana. Na aba <strong>Escala</strong> e no cartão de supervisão
+              da Home, <strong>SUP COM</strong> aparece primeiro (em azul) e{' '}
+              <strong>SUP IOP</strong> em seguida (em verde).
             </p>
           </div>
 
           <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
             <div className="flex items-center gap-2 font-semibold text-slate-900">
               <Share2 className="w-4 h-4 text-teal-700 shrink-0" />
-              <span>4. Publicar (CRTEC e Google Agenda)</span>
+              <span>4. Publicar (Google Agenda)</span>
             </div>
             <p className="text-slate-600 leading-relaxed">
-              Na aba <strong>Publicar</strong>, o escalante gera a tabela
-              convertida para o <strong>CRTEC</strong>, envia os turnos para as
-              agendas do Google Calendar (<strong>Convite</strong> e{' '}
-              <strong>Escala</strong>) e marca a competência como{' '}
+              Na aba <strong>Publicar</strong>, o escalante envia os turnos do
+              seu efetivo para as respectivas agendas do Google Calendar (
+              <strong>Convite</strong> e <strong>Escala</strong>), gera arquivo{' '}
+              <strong>.ICS</strong> e marca a competência como{' '}
               <strong>Publicada</strong>. Na virada do mês, escalas anteriores
               ao mês imediatamente anterior são arquivadas automaticamente e
               deixam de aparecer nos seletores de mês (mantendo visível a partir
@@ -440,28 +447,41 @@ export const AboutView: React.FC<AboutViewProps> = ({
         <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-600 leading-relaxed">
           <div className="space-y-1.5">
             <div className="font-semibold text-slate-900">
-              Modalidades aceitas
+              Solicitação e modalidades aceitas
             </div>
             <p>
-              <strong>Simples:</strong> o militar escalado transfere um serviço
-              para outro supervisor disponível naquela data.
+              <strong>Simples:</strong> transfere um serviço de um supervisor
+              escalado para outro supervisor disponível do mesmo efetivo naquela
+              data.
             </p>
             <p>
               <strong>Casada:</strong> troca mútua de dois serviços entre dois
-              supervisores dentro do <strong>mesmo mês</strong>.
+              supervisores do mesmo efetivo dentro do <strong>mesmo mês</strong>
+              .
+            </p>
+            <p>
+              Toda permuta é registrada como <strong>solicitação</strong> com o
+              campo <strong>Solicitante</strong>. Ao solicitar, a chefia entende
+              que as partes envolvidas já estão cientes e de acordo com a troca.
             </p>
           </div>
           <div className="space-y-1.5">
             <div className="font-semibold text-slate-900">
-              Aceite, ciência e Google Agenda
+              Aprovação da chefia, ciência e Google Agenda
             </div>
             <p>
-              Quando solicitada por um Supervisor, a permuta aparece para aceite
-              do substituto na <strong>Home</strong> e na aba{' '}
-              <strong>Permutas</strong>. Quando executada diretamente pelo
-              Escalante, aplica na hora e gera alerta de{' '}
-              <strong>ciência</strong> aos envolvidos. Em escalas já publicadas,
-              os dias alterados são sincronizados no Google Calendar.
+              O pedido aparece na <strong>Home</strong> e na aba{' '}
+              <strong>Permutas</strong> para o respectivo{' '}
+              <strong>Administrador e Escalante</strong> do efetivo aprovar ou
+              recusar.
+            </p>
+            <p>
+              <strong>Se aprovada:</strong> aplica a troca na escala, atualiza
+              os dias alterados no <strong>Google Agenda</strong> (em escalas já
+              publicadas) e notifica todos os envolvidos para confirmação de{' '}
+              <strong>ciência</strong>. <strong>Se recusada:</strong> notifica
+              os envolvidos para ciência. Todas as etapas ficam registradas em{' '}
+              <strong>Logs</strong>.
             </p>
           </div>
         </div>
@@ -503,13 +523,15 @@ export const AboutView: React.FC<AboutViewProps> = ({
           <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
             <div className="flex items-center gap-2 font-semibold text-slate-900">
               <CalendarClock className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-              <span>Movimentações Programadas</span>
+              <span>Histórico e Alterações Programadas</span>
             </div>
             <p>
-              Permite agendar saídas, entrada/saída de Fixo, mudança de legenda
-              ou promoção para qualquer mês futuro. A <strong>Prévia</strong> e
-              a criação de novos meses já consideram essas movimentações; quando
-              o mês chegar, o sistema avisa para efetivar no efetivo atual.
+              Permite agendar saídas, entrada/saída de Fixo, mudança de legenda,
+              efetivo ou promoção para datas futuras. A <strong>Prévia</strong>{' '}
+              e a criação de novos meses já consideram esses agendamentos; o
+              card <strong>Histórico</strong> em <strong>Configurações</strong>{' '}
+              lista apenas as alterações <strong>agendadas</strong> (ocultando
+              as já executadas).
             </p>
           </div>
 
@@ -529,6 +551,63 @@ export const AboutView: React.FC<AboutViewProps> = ({
         </div>
       </section>
 
+      {/* 6. Impressão Oficial Unificada */}
+      <section
+        id="sobre-impressao"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden scroll-mt-20"
+      >
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center gap-2.5">
+          <Printer className="w-4 h-4 text-teal-700 shrink-0" />
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Impressão oficial (efetivos unificados)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              A aba Impressão consolida automaticamente os dados de ambos os
+              efetivos (COM e IOP).
+            </p>
+          </div>
+        </div>
+
+        <div className="p-6 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-600 leading-relaxed">
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="font-semibold text-slate-900">
+              Folha de Escala (Supervisor de Dia à TCST)
+            </div>
+            <p>
+              Exibe lado a lado as colunas de <strong>COM</strong> e{' '}
+              <strong>IOP</strong>, separa <strong>EXP</strong> (expediente) e{' '}
+              <strong>FORA</strong> (indisponíveis), preenche o escalante com o
+              militar mais antigo e inclui as assinaturas do{' '}
+              <strong>Chefe da TCST</strong>, <strong>Chefe da TIOP</strong> e{' '}
+              <strong>Chefe da CTR</strong>.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="font-semibold text-slate-900">
+              Relação de Etapas
+            </div>
+            <p>
+              Consolida os serviços dos dois efetivos em uma única folha,
+              ordenados por <strong>antiguidade</strong>, com o quantitativo de
+              etapas de alimentação do período.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 p-4 space-y-1.5">
+            <div className="font-semibold text-slate-900">
+              Adicional Noturno
+            </div>
+            <p>
+              Lista automaticamente supervisores civis (graduação{' '}
+              <strong>CV</strong> ou <strong>SC</strong>) de ambos os efetivos
+              que cumpriram serviço no mês selecionado.
+            </p>
+          </div>
+        </div>
+      </section>
+
       {/* 6. Notificações Automáticas */}
       <section
         id="sobre-notificacoes"
@@ -540,20 +619,24 @@ export const AboutView: React.FC<AboutViewProps> = ({
             <h3 className="text-sm font-semibold text-slate-900">
               Notificações automáticas
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Avisos push enviados ao celular ou computador quando ativados no
-              ícone de sino da barra superior.
-            </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Gerencie o registro do dispositivo e escolha quais avisos deseja
+                receber na aba <strong>Notificações</strong>.
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="p-6 space-y-4 text-xs text-slate-600 leading-relaxed">
-          <p>
-            A central de notificações faz verificações automáticas{' '}
-            <strong>a cada 30 minutos, das 07h às 23h</strong> (horário de
-            Brasília), disparando cada aviso apenas uma vez para os dispositivos
-            com alertas ativos:
-          </p>
+          <div className="p-6 space-y-4 text-xs text-slate-600 leading-relaxed">
+            <p>
+              Quando o dispositivo ainda não está registrado, o alerta{' '}
+              <strong>Ativar notificações</strong> aparece na barra superior;
+              assim que ativado, o botão some e todo o controle passa para a aba{' '}
+              <strong>Notificações</strong>. Por padrão, todos os avisos vêm
+              ligados e podem ser desativados individualmente pelo usuário. A
+              central verifica e envia alertas automaticamente{' '}
+              <strong>a cada 30 minutos, das 07h às 23h</strong> (horário de
+              Brasília):
+            </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
@@ -579,12 +662,12 @@ export const AboutView: React.FC<AboutViewProps> = ({
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1">
               <div className="font-semibold text-slate-900">
-                Solicitações e respostas de permuta
+                Permutas (solicitação, resposta e reversão)
               </div>
               <p>
-                Avisa o substituto sobre novo pedido de troca, o solicitante
-                quando há aceite ou recusa, e ambos os envolvidos quando a
-                permuta é executada ou aprovada pelo escalante.
+                Avisa o respectivo admin e escalante do efetivo sobre novas
+                solicitações ou cancelamentos, e notifica todos os envolvidos
+                quando a troca é aprovada, recusada, cancelada ou desfeita.
               </p>
             </div>
 
@@ -622,13 +705,12 @@ export const AboutView: React.FC<AboutViewProps> = ({
 
             <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-1 md:col-span-2">
               <div className="font-semibold text-slate-900">
-                Lançamento de indisponibilidade
+                Indisponibilidades (lançamento, alteração e exclusão)
               </div>
               <p>
-                Quando lançada por um supervisor, avisa o escalante/admin;
-                quando lançada diretamente por um escalante/admin, avisa apenas
-                o militar afetado. Confirmações posteriores não geram novo
-                aviso.
+                Quando lançada ou alterada por um supervisor, avisa o
+                escalante/admin do respectivo efetivo; quando lançada, alterada
+                ou removida por um escalante/admin, avisa o militar afetado.
               </p>
             </div>
           </div>
@@ -756,15 +838,20 @@ export const AboutView: React.FC<AboutViewProps> = ({
                 </div>
                 <p className="text-[11px] text-slate-500">
                   Coleções: <span className="font-mono">settings</span>,{' '}
+                  <span className="font-mono">service_24h</span>,{' '}
+                  <span className="font-mono">efetivos</span>,{' '}
                   <span className="font-mono">roster</span>,{' '}
                   <span className="font-mono">roster_private</span>,{' '}
-                  <span className="font-mono">roster_changes</span>,{' '}
-                  <span className="font-mono">schedules</span>,{' '}
+                  <span className="font-mono">roster_history</span>,{' '}
+                  <span className="font-mono">team_members</span>,{' '}
+                  <span className="font-mono">months</span>,{' '}
                   <span className="font-mono">unavailabilities</span>,{' '}
-                  <span className="font-mono">swaps</span>,{' '}
+                  <span className="font-mono">permutas</span>,{' '}
                   <span className="font-mono">audit_logs</span>,{' '}
-                  <span className="font-mono">push_tokens</span> e{' '}
-                  <span className="font-mono">notifications_queue</span>.
+                  <span className="font-mono">push_tokens</span>,{' '}
+                  <span className="font-mono">notification_preferences</span>,{' '}
+                  <span className="font-mono">notifications_queue</span> e{' '}
+                  <span className="font-mono">system</span>.
                 </p>
               </div>
 
@@ -883,9 +970,10 @@ export const AboutView: React.FC<AboutViewProps> = ({
                 e-mail.
               </p>
               <p>
-                Alterações no arquivo{' '}
-                <span className="font-mono font-semibold">firestore.rules</span>{' '}
-                devem ser publicadas manualmente na aba <em>Regras</em> do
+                Alterações nas regras de segurança (
+                <span className="font-mono font-semibold">firestore.rules</span>
+                ) são publicadas diretamente pela integração Firebase e podem
+                ser auditadas a qualquer momento na aba <em>Regras</em> do
                 Console Firebase.
               </p>
             </div>

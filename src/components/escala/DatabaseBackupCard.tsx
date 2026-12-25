@@ -36,15 +36,15 @@ interface RestoreGroupOption {
 const RESTORE_GROUPS: RestoreGroupOption[] = [
   {
     id: 'config',
-    label: 'Parâmetros, Agenda, CRTEC e Serviço 24h',
+    label: 'Parâmetros, Agenda e Serviço 24h',
     description: 'settings, service_24h',
     collections: ['settings', 'service_24h'],
   },
   {
     id: 'roster',
     label: 'Usuários, Efetivo, Histórico e Acessos',
-    description: 'roster, roster_private, roster_history, roster_changes, team_members',
-    collections: ['roster', 'roster_private', 'roster_history', 'roster_changes', 'team_members'],
+    description: 'efetivos, roster, roster_private, roster_history, roster_changes, team_members',
+    collections: ['efetivos', 'roster', 'roster_private', 'roster_history', 'roster_changes', 'team_members'],
   },
   {
     id: 'months',
@@ -63,7 +63,8 @@ const RESTORE_GROUPS: RestoreGroupOption[] = [
 const COLLECTION_LABELS: Record<string, string> = {
   settings: 'Configurações',
   service_24h: 'Serviço 24h',
-  roster: 'Efetivo',
+  efetivos: 'Tabela de Efetivos',
+  roster: 'Usuários',
   roster_private: 'Dados privados',
   roster_history: 'Histórico do efetivo',
   roster_changes: 'Movimentações legadas',

@@ -9,10 +9,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  DEFAULT_EFETIVOS,
   formatEfetivoLabel,
   normalizeEfetivo,
   normalizeGraduacoesInput,
   parseGraduacoesList,
+  type EfetivoRecord,
   type EfetivoType,
   type GlobalSettings,
   type RosterChangePatch,
@@ -21,6 +23,7 @@ import {
   type Service24hConfig,
 } from '../../types/escala';
 import { isBootstrapAdminEmail } from '../../lib/auth';
+import { resolveEfetivoSlots } from '../../lib/efetivoScope';
 import { Service24hView } from './Service24hView';
 import { ExpedienteWorkloadCard } from './ExpedienteWorkloadCard';
 import { DatabaseBackupCard } from './DatabaseBackupCard';
@@ -48,6 +51,8 @@ interface SettingsAndRosterViewProps {
   roster: RosterFull[];
   rosterHistory: RosterHistoryEntry[];
   service24hConfig: Service24hConfig;
+  efetivos?: EfetivoRecord[];
+  activeTurnoSlot?: 0 | 1 | 2;
   unlinkedDbAccounts?: UnlinkedDbAccount[];
   isAdmin: boolean;
   canManageUsers: boolean;
@@ -97,6 +102,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   roster,
   rosterHistory,
   service24hConfig,
+  efetivos = DEFAULT_EFETIVOS,
+  activeTurnoSlot = 0,
   unlinkedDbAccounts = [],
   isAdmin,
   canManageUsers,
@@ -116,14 +123,15 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   onBackupExported,
   onBackupRestored,
 }) => {
+  const efetivoSlots = useMemo(() => resolveEfetivoSlots(efetivos), [efetivos]);
   const [togglingMaintenance, setTogglingMaintenance] = useState(false);
   const [maintenanceError, setMaintenanceError] = useState<string | null>(null);
   const [draftSettings, setDraftSettings] = useState<GlobalSettings>(settings);
   const [savingSection, setSavingSection] = useState<
-    'unidade' | 'sistema' | 'agenda' | 'crtec' | null
+    'unidade' | 'sistema' | 'agenda' | null
   >(null);
   const [savedSectionMsg, setSavedSectionMsg] = useState<{
-    section: 'unidade' | 'sistema' | 'agenda' | 'crtec';
+    section: 'unidade' | 'sistema' | 'agenda';
     type: 'success' | 'error';
     text: string;
   } | null>(null);
@@ -156,7 +164,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   }, [settings]);
 
   useEffect(() => {
-    setOrderedRoster(roster);
+    setOrderedRoster([...roster].sort((a, b) => a.ant - b.ant));
   }, [roster]);
 
   useEffect(() => {
@@ -180,15 +188,33 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     [orderedRoster, showExcluded]
   );
 
-  const supervisorByLegenda = useMemo(() => {
-    const map = new Map<string, RosterFull>();
-    for (const m of orderedRoster) {
-      if (m.excluso) continue;
-      const key = m.legenda.trim().toUpperCase();
-      if (key) map.set(key, m);
+  const activeEfetivos = useMemo(
+    () => efetivos.filter((e) => e.active),
+    [efetivos]
+  );
+
+  const efetivosById = useMemo(
+    () => new Map(efetivos.map((e) => [e.id, e])),
+    [efetivos]
+  );
+
+  const efetivosRequiredHint = useMemo(() => {
+    const siglas = activeEfetivos.map((e) => e.sigla).filter(Boolean);
+    return siglas.length > 0 ? siglas.join(' ou ') : 'efetivo';
+  }, [activeEfetivos]);
+
+  const getEfetivoSelectClasses = (efetivoId?: EfetivoType) => {
+    const normalized = normalizeEfetivo(efetivoId);
+    if (!normalized) return 'bg-white border-slate-200 text-slate-500';
+    const rec = efetivosById.get(normalized);
+    if (rec?.turnoSlot === 1) {
+      return 'bg-teal-50 border-teal-200 text-teal-800 font-semibold';
     }
-    return map;
-  }, [orderedRoster]);
+    if (rec?.turnoSlot === 2) {
+      return 'bg-blue-50 border-blue-200 text-blue-800 font-semibold';
+    }
+    return 'bg-indigo-50 border-indigo-200 text-indigo-800 font-semibold';
+  };
 
   const fixedSupervisorsCount = useMemo(
     () =>
@@ -242,17 +268,16 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
   );
 
   const handleSaveSettingsSection = async (
-    section: 'unidade' | 'agenda' | 'crtec',
+    section: 'unidade' | 'agenda',
     e: React.FormEvent
   ) => {
     e.preventDefault();
     if (!isAdmin) return;
     setSavingSection(section);
     setSavedSectionMsg(null);
-    const messages: Record<'unidade' | 'agenda' | 'crtec', string> = {
+    const messages: Record<'unidade' | 'agenda', string> = {
       unidade: 'Parâmetros da unidade atualizados na nuvem.',
       agenda: 'Configurações do Google Agenda atualizadas na nuvem.',
-      crtec: 'Mapeamento CRTEC atualizado na nuvem.',
     };
     try {
       await onSaveSettings(draftSettings);
@@ -381,17 +406,13 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     if (!canManageUsers) return;
     setConfirmDelete(false);
     setMemberError(null);
-    const nextAnt =
-      orderedRoster.length > 0
-        ? Math.max(...orderedRoster.map((m) => m.ant)) + 1
-        : 1;
     setEditingMember({
       id: `mem-${Date.now()}`,
       legenda: '',
       nomeGuerra: '',
       grad: '',
       esp: '',
-      ant: nextAnt,
+      ant: 99,
       crtecCode: '',
       active: true,
       role: 'supervisor',
@@ -442,7 +463,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     }
     if (isSupervisor && !normalizedEfetivo) {
       setMemberError(
-        'Usuário supervisor precisa ter o efetivo definido (IOP ou TEL).'
+        `Usuário supervisor precisa ter o efetivo definido (${efetivosRequiredHint}).`
       );
       return;
     }
@@ -515,7 +536,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     }
     if (isSupervisor && !normalizedEfetivo) {
       setMemberError(
-        'Usuário supervisor precisa ter o efetivo definido (IOP ou TEL) antes de reativar.'
+        `Usuário supervisor precisa ter o efetivo definido (${efetivosRequiredHint}) antes de reativar.`
       );
       return;
     }
@@ -560,7 +581,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       setConfirmDelete(false);
       const missingFields = [
         !member.legenda.trim() ? 'uma legenda' : null,
-        !member.efetivo ? 'o efetivo (IOP ou TEL)' : null,
+        !member.efetivo ? `o efetivo (${efetivosRequiredHint})` : null,
       ].filter(Boolean);
       setMemberError(
         `Usuário supervisor precisa ter ${missingFields.join(
@@ -573,7 +594,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     if (patch.efetivo === '' && member.sup !== false) {
       setRosterMsg({
         type: 'error',
-        text: 'Usuários supervisores precisam estar vinculados ao efetivo IOP ou TEL.',
+        text: `Usuários supervisores precisam estar vinculados a um efetivo (${efetivosRequiredHint}).`,
       });
       return;
     }
@@ -591,7 +612,9 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
       await onSaveMember(updated);
       const changedParts: string[] = [];
       if (patch.efetivo !== undefined) {
-        changedParts.push(`Efetivo: ${formatEfetivoLabel(patch.efetivo)}`);
+        changedParts.push(
+          `Efetivo: ${formatEfetivoLabel(patch.efetivo, efetivos)}`
+        );
       }
       if (patch.admin !== undefined) {
         changedParts.push(`Admin: ${patch.admin ? 'Sim' : 'Não'}`);
@@ -650,7 +673,22 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
     setOrderedRoster(reindexed);
     setDraggedId(null);
     setDragOverId(null);
-    await onReorderRoster(reindexed);
+    setRosterMsg(null);
+    try {
+      await onReorderRoster(reindexed);
+      setRosterMsg({
+        type: 'success',
+        text: 'Ordem de antiguidade gravada com sucesso.',
+      });
+    } catch (err) {
+      setOrderedRoster([...roster].sort((a, b) => a.ant - b.ant));
+      setRosterMsg({
+        type: 'error',
+        text: `Não foi possível salvar a ordem de antiguidade: ${formatSaveError(
+          err
+        )}`,
+      });
+    }
   };
 
   const isExistingMember = editingMember
@@ -741,7 +779,9 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 <th className="py-2.5 px-3 text-center">Leg</th>
                 <th className="py-2.5 px-3">Grad / Esp</th>
                 <th className="py-2.5 px-3">Nome de Guerra</th>
-                <th className="py-2.5 px-3 text-center">Efetivo</th>
+                {canManageUsers && (
+                  <th className="py-2.5 px-3 text-center">Efetivo</th>
+                )}
                 <th className="py-2.5 px-3">SARAM</th>
                 <th className="py-2.5 px-3">Gmail</th>
                 <th className="py-2.5 px-3 text-center">Admin</th>
@@ -841,51 +881,51 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                         )
                       )}
                     </td>
-                    <td className="py-2 px-3 text-center">
-                      {canManageUsers ? (
-                        <select
-                          value={normalizeEfetivo(m.efetivo)}
-                          disabled={isRowBusy || Boolean(m.excluso)}
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            void handleInlineFieldUpdate(m, {
-                              efetivo: normalizeEfetivo(e.target.value),
-                            })
-                          }
-                          title={
-                            isSup
-                              ? 'Define o efetivo do supervisor (IOP ou TEL — obrigatório para quem tira serviço)'
-                              : 'Define o efetivo do usuário (IOP, TEL ou Outro)'
-                          }
-                          aria-label={`Efetivo ${m.nomeGuerra}`}
-                          className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${
-                            m.efetivo === 'iop'
-                              ? 'bg-teal-50 border-teal-200 text-teal-800 font-semibold'
-                              : m.efetivo === 'tel'
-                              ? 'bg-blue-50 border-blue-200 text-blue-800 font-semibold'
-                              : 'bg-white border-slate-200 text-slate-500'
-                          }`}
-                        >
-                          <option value="iop">IOP</option>
-                          <option value="tel">TEL</option>
-                          <option value="" disabled={isSup}>
-                            Outro
-                          </option>
-                        </select>
-                      ) : (
-                        <span
-                          className={
-                            m.efetivo === 'iop'
-                              ? 'text-teal-800 font-semibold'
-                              : m.efetivo === 'tel'
-                              ? 'text-blue-800 font-semibold'
-                              : 'text-slate-400'
-                          }
-                        >
-                          {m.efetivo ? formatEfetivoLabel(m.efetivo) : '—'}
-                        </span>
-                      )}
-                    </td>
+                    {canManageUsers && (
+                      <td className="py-2 px-3 text-center">
+                        {(() => {
+                          const currentEfetivo = normalizeEfetivo(m.efetivo);
+                          const hasCustomEfetivo =
+                            currentEfetivo !== '' &&
+                            !activeEfetivos.some((e) => e.id === currentEfetivo);
+                          return (
+                            <select
+                              value={currentEfetivo}
+                              disabled={isRowBusy || Boolean(m.excluso)}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                void handleInlineFieldUpdate(m, {
+                                  efetivo: normalizeEfetivo(e.target.value),
+                                })
+                              }
+                              title={
+                                isSup
+                                  ? `Define o efetivo do supervisor (${efetivosRequiredHint} — obrigatório para quem tira serviço)`
+                                  : `Define o efetivo do usuário (${efetivosRequiredHint} ou Outro)`
+                              }
+                              aria-label={`Efetivo ${m.nomeGuerra}`}
+                              className={`px-2 py-1 text-xs rounded border focus:outline-none focus:border-teal-600 disabled:opacity-60 ${getEfetivoSelectClasses(
+                                currentEfetivo
+                              )}`}
+                            >
+                              {activeEfetivos.map((ef) => (
+                                <option key={ef.id} value={ef.id}>
+                                  {ef.sigla}
+                                </option>
+                              ))}
+                              {hasCustomEfetivo && (
+                                <option value={currentEfetivo}>
+                                  {formatEfetivoLabel(currentEfetivo, efetivos)}
+                                </option>
+                              )}
+                              <option value="" disabled={isSup}>
+                                Outro
+                              </option>
+                            </select>
+                          );
+                        })()}
+                      </td>
+                    )}
                     <td className="py-2.5 px-3 font-mono text-slate-600">
                       {m.saram || '—'}
                     </td>
@@ -1098,17 +1138,13 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                     onClick={() => {
                       setConfirmDelete(false);
                       setMemberError(null);
-                      const nextAnt =
-                        orderedRoster.length > 0
-                          ? Math.max(...orderedRoster.map((m) => m.ant)) + 1
-                          : 1;
                       setEditingMember({
                         id: `mem-${Date.now()}`,
                         legenda: acc.legenda.slice(0, 1).toUpperCase(),
                         nomeGuerra: acc.email.split('@')[0] || 'Admin',
                         grad: '',
                         esp: '',
-                        ant: nextAnt,
+                        ant: 99,
                         crtecCode: '',
                         active: acc.active,
                         role: acc.role,
@@ -1201,6 +1237,20 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 value={draftSettings.escalante}
                 onChange={(e) =>
                   setDraftSettings({ ...draftSettings, escalante: e.target.value })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Ch TCST
+              </label>
+              <input
+                type="text"
+                maxLength={200}
+                value={draftSettings.chTcst || ''}
+                onChange={(e) =>
+                  setDraftSettings({ ...draftSettings, chTcst: e.target.value })
                 }
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 disabled:bg-slate-50"
               />
@@ -1385,7 +1435,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 <input
                   type="text"
                   maxLength={300}
-                  placeholder="Informe os valores separados por vírgulas (ex.: CV, CB, 3S, 2S, 1S, SO)"
+                  placeholder="Informe os valores separados por vírgulas (ex.: SC, CV, CB, 3S, 2S, 1S, SO)"
                   value={draftSettings.graduacoes || ''}
                   onChange={(e) =>
                     setDraftSettings({
@@ -1711,7 +1761,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
 
           <fieldset
             disabled={!isAdmin}
-            className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs disabled:opacity-80"
+            className="grid grid-cols-1 gap-4 text-xs disabled:opacity-80"
           >
             <div>
               <label className="block font-medium text-slate-700 mb-1">
@@ -1719,6 +1769,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
               </label>
               <input
                 type="text"
+                maxLength={200}
                 value={draftSettings.agendaConviteId}
                 onChange={(e) =>
                   setDraftSettings({
@@ -1729,177 +1780,49 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
               />
             </div>
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                ID Google Calendar (Escala)
-              </label>
-              <input
-                type="text"
-                value={draftSettings.agendaEscalaId}
-                onChange={(e) =>
-                  setDraftSettings({
-                    ...draftSettings,
-                    agendaEscalaId: e.target.value,
-                  })
-                }
-                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
-              />
-            </div>
+            {(activeTurnoSlot === 0 || activeTurnoSlot === 1) && (
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  ID Google Calendar (Escala {efetivoSlots.turno1Sigla})
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={draftSettings.agendaEscalaId}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      agendaEscalaId: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
+                />
+              </div>
+            )}
+            {(activeTurnoSlot === 0 || activeTurnoSlot === 2) && (
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  ID Google Calendar (Escala {efetivoSlots.turno2Sigla})
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={draftSettings.agendaEscalaTurno2Id || ''}
+                  onChange={(e) =>
+                    setDraftSettings({
+                      ...draftSettings,
+                      agendaEscalaTurno2Id: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 disabled:bg-slate-50"
+                />
+              </div>
+            )}
           </fieldset>
         </div>
       </form>
 
-      {/* 4. Mapeamento CRTEC */}
-      <form
-        onSubmit={(e) => void handleSaveSettingsSection('crtec', e)}
-        className="rounded-xl border border-slate-200 bg-white overflow-hidden"
-      >
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Mapeamento CRTEC
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Correspondência entre as legendas TIOP e os códigos exportados para o CRTEC.
-            </p>
-          </div>
-          {isAdmin ? (
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setDraftSettings({
-                    ...draftSettings,
-                    crtecMap: [
-                      ...draftSettings.crtecMap,
-                      { tiop: '', crtec: '' },
-                    ],
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Adicionar regra</span>
-              </button>
-              <button
-                type="submit"
-                disabled={savingSection !== null}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>
-                  {savingSection === 'crtec' ? 'Salvando...' : 'Salvar'}
-                </span>
-              </button>
-            </div>
-          ) : (
-            <span className="text-xs text-slate-500">
-              Somente o Escalante pode alterar o mapeamento.
-            </span>
-          )}
-        </div>
-
-        <div className="p-6 space-y-4">
-          {savedSectionMsg?.section === 'crtec' && (
-            <div
-              className={`p-3 rounded-lg border text-xs font-medium break-words ${
-                savedSectionMsg.type === 'error'
-                  ? 'bg-red-50 border-red-200 text-red-700'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              }`}
-            >
-              {savedSectionMsg.text}
-            </div>
-          )}
-
-          <fieldset
-            disabled={!isAdmin}
-            className="grid grid-cols-1 md:grid-cols-2 gap-2.5 disabled:opacity-80"
-          >
-            {draftSettings.crtecMap.map((entry, idx) => {
-              const tiopKey = entry.tiop.trim().toUpperCase();
-              const matchedSup = tiopKey
-                ? supervisorByLegenda.get(tiopKey)
-                : undefined;
-              const supLabel = matchedSup
-                ? `${matchedSup.grad} ${matchedSup.nomeGuerra}`.trim()
-                : tiopKey
-                ? 'Sem vínculo no efetivo'
-                : '—';
-
-              return (
-                <div
-                  key={idx}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70"
-                >
-                  <span
-                    title={supLabel}
-                    className={`text-xs truncate flex-1 min-w-0 ${
-                      matchedSup
-                        ? 'font-medium text-slate-800'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    {supLabel}
-                  </span>
-                  <input
-                    type="text"
-                    value={entry.tiop}
-                    onChange={(e) => {
-                      const next = [...draftSettings.crtecMap];
-                      next[idx] = {
-                        ...next[idx],
-                        tiop: e.target.value.toUpperCase(),
-                      };
-                      setDraftSettings({ ...draftSettings, crtecMap: next });
-                    }}
-                    placeholder="TIOP"
-                    aria-label={`Legenda TIOP regra ${idx + 1}`}
-                    className="w-14 px-2 py-1 text-xs font-mono font-bold text-center rounded border border-slate-200 bg-white text-teal-800 shrink-0"
-                  />
-                  <span className="text-slate-400 shrink-0" aria-hidden="true">
-                    →
-                  </span>
-                  <input
-                    type="text"
-                    value={entry.crtec}
-                    onChange={(e) => {
-                      const next = [...draftSettings.crtecMap];
-                      next[idx] = {
-                        ...next[idx],
-                        crtec: e.target.value.toUpperCase(),
-                      };
-                      setDraftSettings({ ...draftSettings, crtecMap: next });
-                    }}
-                    placeholder="CRTEC"
-                    aria-label={`Código CRTEC regra ${idx + 1}`}
-                    className="w-14 px-2 py-1 text-xs font-mono font-semibold text-center rounded border border-slate-200 bg-white text-slate-900 shrink-0"
-                  />
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraftSettings({
-                          ...draftSettings,
-                          crtecMap: draftSettings.crtecMap.filter(
-                            (_, i) => i !== idx
-                          ),
-                        })
-                      }
-                      className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0 p-1"
-                      aria-label="Remover mapeamento"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </fieldset>
-        </div>
-      </form>
-
-      {/* 5. Carga Horária do Expediente */}
+      {/* 4. Carga Horária do Expediente */}
       <ExpedienteWorkloadCard
         config={service24hConfig}
         isAdmin={isAdmin}
@@ -2024,8 +1947,8 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                 : 'Novo usuário no efetivo'}
             </h3>
 
-            <div className="grid grid-cols-12 gap-3">
-              <div className="col-span-3">
+            <div className="grid grid-cols-3 gap-3">
+              <div>
                 <label className="block font-medium text-slate-700 mb-1">
                   Legenda{editingMember.sup !== false ? ' *' : ''}
                 </label>
@@ -2070,7 +1993,7 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   );
                 })()}
               </div>
-              <div className="col-span-3">
+              <div>
                 <label className="block font-medium text-slate-700 mb-1">
                   Graduação
                 </label>
@@ -2110,85 +2033,6 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   );
                 })()}
               </div>
-              <div className="col-span-6">
-                <label className="block font-medium text-slate-700 mb-1">
-                  Nome de Guerra *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingMember.nomeGuerra}
-                  onChange={(e) =>
-                    setEditingMember({
-                      ...editingMember,
-                      nomeGuerra: e.target.value,
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                Nome completo
-              </label>
-              <input
-                type="text"
-                maxLength={120}
-                value={editingMember.nomeCompleto || ''}
-                onChange={(e) =>
-                  setEditingMember({
-                    ...editingMember,
-                    nomeCompleto: e.target.value,
-                  })
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200"
-              />
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Efetivo{editingMember.sup !== false ? ' *' : ''}
-                </label>
-                <select
-                  required={editingMember.sup !== false}
-                  value={normalizeEfetivo(editingMember.efetivo)}
-                  onChange={(e) => {
-                    setMemberError(null);
-                    setEditingMember({
-                      ...editingMember,
-                      efetivo: normalizeEfetivo(e.target.value) as EfetivoType,
-                    });
-                  }}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white"
-                >
-                  <option value="">
-                    {editingMember.sup !== false ? 'Selecione...' : 'Outro'}
-                  </option>
-                  <option value="iop">IOP</option>
-                  <option value="tel">TEL</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Antiguidade
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={999}
-                  value={editingMember.ant}
-                  onChange={(e) =>
-                    setEditingMember({
-                      ...editingMember,
-                      ant: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                    })
-                  }
-                  className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200"
-                />
-              </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
                   Especialidade
@@ -2201,6 +2045,83 @@ export const SettingsAndRosterView: React.FC<SettingsAndRosterViewProps> = ({
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-200"
                 />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Nome de Guerra *
+              </label>
+              <input
+                type="text"
+                required
+                value={editingMember.nomeGuerra}
+                onChange={(e) =>
+                  setEditingMember({
+                    ...editingMember,
+                    nomeGuerra: e.target.value,
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">
+                  Nome completo
+                </label>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={editingMember.nomeCompleto || ''}
+                  onChange={(e) =>
+                    setEditingMember({
+                      ...editingMember,
+                      nomeCompleto: e.target.value,
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Efetivo{editingMember.sup !== false ? ' *' : ''}
+                </label>
+                {(() => {
+                  const currentEfetivo = normalizeEfetivo(editingMember.efetivo);
+                  const hasCustomEfetivo =
+                    currentEfetivo !== '' &&
+                    !activeEfetivos.some((e) => e.id === currentEfetivo);
+                  return (
+                    <select
+                      required={editingMember.sup !== false}
+                      value={currentEfetivo}
+                      onChange={(e) => {
+                        setMemberError(null);
+                        setEditingMember({
+                          ...editingMember,
+                          efetivo: normalizeEfetivo(e.target.value) as EfetivoType,
+                        });
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white"
+                    >
+                      <option value="">
+                        {editingMember.sup !== false ? 'Selecione...' : 'Outro'}
+                      </option>
+                      {activeEfetivos.map((ef) => (
+                        <option key={ef.id} value={ef.id}>
+                          {ef.sigla}
+                        </option>
+                      ))}
+                      {hasCustomEfetivo && (
+                        <option value={currentEfetivo}>
+                          {formatEfetivoLabel(currentEfetivo, efetivos)}
+                        </option>
+                      )}
+                    </select>
+                  );
+                })()}
               </div>
             </div>
 

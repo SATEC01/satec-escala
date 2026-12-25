@@ -18,6 +18,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEfetivoId(val) {
+      return val is string && val.size() >= 1 && val.size() <= 32 && val.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidEmailKey(key) {
       return key is string && key.size() >= 3 && key.size() <= 200 && key.matches('^[^/]+@[^/]+\\.[^/]+$');
     }
@@ -86,30 +90,22 @@ service cloud.firestore {
 
     function isMemberLegendaInPermuta(d, docData) {
       let leg = d.legenda.upper();
-      return leg != '' && (docData.requesterLegenda == leg || docData.targetLegenda == leg);
+      return leg != '' && (
+        docData.requesterLegenda == leg
+        || docData.targetLegenda == leg
+        || ('solicitanteLegenda' in docData && docData.solicitanteLegenda == leg)
+      );
     }
 
     function isPermutaParty(docData) {
       let email = request.auth.token.email.lower();
       let path = myTeamMemberPath();
-      return (docData.requesterEmail != '' && docData.requesterEmail.lower() == email)
-        || (docData.targetEmail != '' && docData.targetEmail.lower() == email)
-        || (exists(path) && isMemberLegendaInPermuta(get(path).data, docData));
-    }
-
-    function isPermutaTarget(docData) {
-      let email = request.auth.token.email.lower();
-      let path = myTeamMemberPath();
-      return (docData.targetEmail != '' && docData.targetEmail.lower() == email)
-        || (exists(path) && docData.targetLegenda == get(path).data.legenda.upper());
-    }
-
-    function isPermutaRequester(docData) {
-      let email = request.auth.token.email.lower();
-      let path = myTeamMemberPath();
       return docData.requesterUid == request.auth.uid
+        || ('solicitanteUid' in docData && docData.solicitanteUid == request.auth.uid)
         || (docData.requesterEmail != '' && docData.requesterEmail.lower() == email)
-        || (exists(path) && docData.requesterLegenda == get(path).data.legenda.upper());
+        || (docData.targetEmail != '' && docData.targetEmail.lower() == email)
+        || ('solicitanteEmail' in docData && docData.solicitanteEmail != '' && docData.solicitanteEmail.lower() == email)
+        || (exists(path) && isMemberLegendaInPermuta(get(path).data, docData));
     }
 
     function isValidAdminUser(data) {
@@ -142,17 +138,19 @@ service cloud.firestore {
           'crtecMap', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'escalante', 'escalanteAbrev', 'chTiop', 'chSti', 'chCtr', 'chDt', 'cmte',
+          'escalante', 'escalanteAbrev', 'chTcst', 'chTiop', 'chTurno2', 'chSti', 'chCtr', 'chDt', 'cmte',
           'omSetor', 'ramal', 'tipoEtapa', 'graduacoes',
-          'efetivoTiop', 'chTurno', 'chExp', 'chInst',
-          'agendaConviteId', 'agendaEscalaId', 'calDescricao', 'calLocal',
+          'efetivoTiop', 'efetivoTurno2', 'chTurno', 'chExp', 'chInst',
+          'agendaConviteId', 'agendaEscalaId', 'agendaConviteTurno2Id', 'agendaEscalaTurno2Id', 'calDescricao', 'calLocal',
           'turnoInicio', 'turnoDuracaoHrs', 'adicNoturnoInicio', 'adicNoturnoFim',
           'agendaEscalaDuracaoHrs',
           'crtecMap', 'updatedAt'
         ])
         && data.escalante is string && data.escalante.size() <= 200
         && data.escalanteAbrev is string && data.escalanteAbrev.size() <= 120
+        && (!('chTcst' in data) || (data.chTcst is string && data.chTcst.size() <= 200))
         && data.chTiop is string && data.chTiop.size() <= 200
+        && (!('chTurno2' in data) || (data.chTurno2 is string && data.chTurno2.size() <= 200))
         && data.chSti is string && data.chSti.size() <= 200
         && (!('chCtr' in data) || (data.chCtr is string && data.chCtr.size() <= 200))
         && data.chDt is string && data.chDt.size() <= 200
@@ -162,11 +160,14 @@ service cloud.firestore {
         && (!('tipoEtapa' in data) || (data.tipoEtapa is string && data.tipoEtapa.size() <= 80))
         && (!('graduacoes' in data) || (data.graduacoes is string && data.graduacoes.size() <= 300))
         && data.efetivoTiop is number && data.efetivoTiop >= 1 && data.efetivoTiop <= 100
+        && (!('efetivoTurno2' in data) || (data.efetivoTurno2 is number && data.efetivoTurno2 >= 1 && data.efetivoTurno2 <= 100))
         && data.chTurno is number && data.chTurno >= 1 && data.chTurno <= 48
         && data.chExp is number && data.chExp >= 0 && data.chExp <= 24
         && data.chInst is number && data.chInst >= 0 && data.chInst <= 24
         && data.agendaConviteId is string && data.agendaConviteId.size() <= 200
         && data.agendaEscalaId is string && data.agendaEscalaId.size() <= 200
+        && (!('agendaConviteTurno2Id' in data) || (data.agendaConviteTurno2Id is string && data.agendaConviteTurno2Id.size() <= 200))
+        && (!('agendaEscalaTurno2Id' in data) || (data.agendaEscalaTurno2Id is string && data.agendaEscalaTurno2Id.size() <= 200))
         && data.calDescricao is string && data.calDescricao.size() <= 200
         && data.calLocal is string && data.calLocal.size() <= 200
         && data.turnoInicio is string && data.turnoInicio.size() <= 10
@@ -194,7 +195,18 @@ service cloud.firestore {
         && (!('fixo' in data) || data.fixo is bool)
         && (!('admin' in data) || data.admin is bool)
         && (!('excluso' in data) || data.excluso is bool)
-        && (!('efetivo' in data) || (data.efetivo is string && (data.efetivo in ['iop', 'tel'] || (data.efetivo == '' && (data.get('sup', true) == false || data.get('excluso', false) == true)))))
+        && (!('efetivo' in data) || (data.efetivo is string && (isValidEfetivoId(data.efetivo) || (data.efetivo == '' && (data.get('sup', true) == false || data.get('excluso', false) == true)))))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEfetivo(data) {
+      return data.keys().hasAll(['sigla', 'nome', 'turnoSlot', 'order', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['sigla', 'nome', 'turnoSlot', 'order', 'active', 'updatedAt'])
+        && data.sigla is string && data.sigla.size() >= 1 && data.sigla.size() <= 16
+        && data.nome is string && data.nome.size() <= 120
+        && data.turnoSlot is number && data.turnoSlot in [0, 1, 2]
+        && data.order is number && data.order >= 0 && data.order <= 99
+        && data.active is bool
         && data.updatedAt is timestamp;
     }
 
@@ -218,8 +230,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'monthKey', 'year', 'month', 'daysInMonth', 'status',
           'days', 'quotas', 'hasOriginalSnapshot', 'originalDays',
-          'notes', 'baseShifts', 'unavailPerShift', 'rosterSnapshot',
-          'publishedAt', 'publishedBy',
+          'notes', 'baseShifts', 'unavailPerShift', 'baseShiftsTurno2', 'unavailPerShiftTurno2',
+          'rosterSnapshot', 'publishedAt', 'publishedBy',
           'updatedAt', 'updatedBy'
         ])
         && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$')
@@ -229,7 +241,7 @@ service cloud.firestore {
         && data.status in ['draft', 'published', 'archived']
         && data.days is list && data.days.size() <= 31
         && (data.days.size() == 0 || data.days[0] is map)
-        && data.quotas is list && data.quotas.size() <= 30
+        && data.quotas is list && data.quotas.size() <= 60
         && (data.quotas.size() == 0 || data.quotas[0] is map)
         && data.hasOriginalSnapshot is bool
         && data.originalDays is list && data.originalDays.size() <= 31
@@ -237,6 +249,8 @@ service cloud.firestore {
         && data.notes is string && data.notes.size() <= 2000
         && (!('baseShifts' in data) || (data.baseShifts is number && data.baseShifts >= 0 && data.baseShifts <= 31))
         && (!('unavailPerShift' in data) || (data.unavailPerShift is number && (data.unavailPerShift == 4 || data.unavailPerShift == 5)))
+        && (!('baseShiftsTurno2' in data) || (data.baseShiftsTurno2 is number && data.baseShiftsTurno2 >= 0 && data.baseShiftsTurno2 <= 31))
+        && (!('unavailPerShiftTurno2' in data) || (data.unavailPerShiftTurno2 is number && (data.unavailPerShiftTurno2 == 4 || data.unavailPerShiftTurno2 == 5)))
         && (!('rosterSnapshot' in data) || (data.rosterSnapshot is list && data.rosterSnapshot.size() <= 60 && (data.rosterSnapshot.size() == 0 || data.rosterSnapshot[0] is map)))
         && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 40))
         && (!('publishedBy' in data) || (data.publishedBy is string && data.publishedBy.size() <= 200))
@@ -272,7 +286,7 @@ service cloud.firestore {
 
     function isValidService24h(data) {
       return data.keys().hasAll(['chSegQui', 'chSex', 'updatedAt'])
-        && data.keys().hasOnly(['chSegQui', 'chSeg', 'chTer', 'chQua', 'chQui', 'chSex', 'maxSvc', 'minRestShifts', 'updatedAt'])
+        && data.keys().hasOnly(['chSegQui', 'chSeg', 'chTer', 'chQua', 'chQui', 'chSex', 'maxSvc', 'minRestShifts', 'maxSvcTurno2', 'minRestShiftsTurno2', 'updatedAt'])
         && data.chSegQui is number && data.chSegQui >= 0 && data.chSegQui <= 24
         && (!('chSeg' in data) || (data.chSeg is number && data.chSeg >= 0 && data.chSeg <= 24))
         && (!('chTer' in data) || (data.chTer is number && data.chTer >= 0 && data.chTer <= 24))
@@ -281,6 +295,8 @@ service cloud.firestore {
         && data.chSex is number && data.chSex >= 0 && data.chSex <= 24
         && (!('maxSvc' in data) || (data.maxSvc is number && data.maxSvc >= 1 && data.maxSvc <= 31))
         && (!('minRestShifts' in data) || (data.minRestShifts is number && data.minRestShifts >= 1 && data.minRestShifts <= 30))
+        && (!('maxSvcTurno2' in data) || (data.maxSvcTurno2 is number && data.maxSvcTurno2 >= 1 && data.maxSvcTurno2 <= 31))
+        && (!('minRestShiftsTurno2' in data) || (data.minRestShiftsTurno2 is number && data.minRestShiftsTurno2 >= 1 && data.minRestShiftsTurno2 <= 30))
         && data.updatedAt is timestamp;
     }
 
@@ -316,7 +332,7 @@ service cloud.firestore {
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.userEmail is string && data.userEmail.size() <= 200
         && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
-        && data.category in ['escala', 'quantitativo', 'indisponibilidade', 'permuta', 'usuario', 'parametros', 'servico24h', 'agenda', 'sistema']
+        && data.category in ['escala', 'quantitativo', 'indisponibilidade', 'permuta', 'usuario', 'parametros', 'servico24h', 'agenda', 'notificacoes', 'sistema']
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
         && data.createdAt is timestamp;
     }
@@ -333,7 +349,9 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'type', 'requesterUid', 'requesterEmail', 'requesterName', 'requesterLegenda', 'requesterMemberId',
+          'type', 'efetivo',
+          'solicitanteUid', 'solicitanteName', 'solicitanteEmail', 'solicitanteLegenda',
+          'requesterUid', 'requesterEmail', 'requesterName', 'requesterLegenda', 'requesterMemberId',
           'fromMonthKey', 'fromDay', 'fromDate',
           'targetLegenda', 'targetMemberId', 'targetName', 'targetEmail',
           'toMonthKey', 'toDay', 'toDate',
@@ -344,6 +362,11 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.type in ['casada', 'simples']
+        && (!('efetivo' in data) || (data.efetivo is string && (data.efetivo == '' || isValidEfetivoId(data.efetivo))))
+        && (!('solicitanteUid' in data) || (data.solicitanteUid is string && data.solicitanteUid.size() <= 128))
+        && (!('solicitanteName' in data) || (data.solicitanteName is string && data.solicitanteName.size() <= 100))
+        && (!('solicitanteEmail' in data) || (data.solicitanteEmail is string && data.solicitanteEmail.size() <= 200))
+        && (!('solicitanteLegenda' in data) || (data.solicitanteLegenda is string && data.solicitanteLegenda.size() <= 8))
         && data.requesterUid is string && data.requesterUid.size() >= 1 && data.requesterUid.size() <= 128
         && data.requesterEmail is string && data.requesterEmail.size() <= 200
         && data.requesterName is string && data.requesterName.size() <= 100
@@ -410,12 +433,30 @@ service cloud.firestore {
           'status', 'createdByUid', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'type', 'targetLegendas', 'title', 'body', 'url', 'tab', 'tag',
+          'type', 'targetLegendas', 'targetMemberIds', 'title', 'body', 'url', 'tab', 'tag',
           'status', 'createdByUid', 'createdAt'
         ])
         && data.type is string && data.type.size() >= 1 && data.type.size() <= 60
-        && data.targetLegendas is list && data.targetLegendas.size() >= 1 && data.targetLegendas.size() <= 30
-        && data.targetLegendas[0] is string && data.targetLegendas[0].size() >= 1 && data.targetLegendas[0].size() <= 8
+        && data.targetLegendas is list && data.targetLegendas.size() <= 60
+        && (
+          data.targetLegendas.size() == 0 ||
+          (data.targetLegendas[0] is string && data.targetLegendas[0].size() >= 1 && data.targetLegendas[0].size() <= 8)
+        )
+        && (
+          !('targetMemberIds' in data) ||
+          (
+            data.targetMemberIds is list
+            && data.targetMemberIds.size() <= 60
+            && (
+              data.targetMemberIds.size() == 0 ||
+              (data.targetMemberIds[0] is string && data.targetMemberIds[0].size() >= 1 && data.targetMemberIds[0].size() <= 128)
+            )
+          )
+        )
+        && (
+          data.targetLegendas.size() >= 1 ||
+          ('targetMemberIds' in data && data.targetMemberIds.size() >= 1)
+        )
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
         && data.url is string && data.url.size() >= 1 && data.url.size() <= 200
@@ -424,6 +465,35 @@ service cloud.firestore {
         && data.status == 'pending'
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
         && data.createdAt is timestamp;
+    }
+
+    function isValidNotificationPreferences(data) {
+      return data.keys().hasAll(['uid', 'emailLower', 'preferences', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'emailLower', 'memberId', 'legenda', 'preferences', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.emailLower is string && data.emailLower.size() <= 200
+        && (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128))
+        && (!('legenda' in data) || (data.legenda is string && data.legenda.size() <= 8))
+        && data.preferences is map
+        && data.preferences.keys().hasOnly([
+          'duty_tomorrow',
+          'schedule_draft',
+          'schedule_published',
+          'schedule_published_edit',
+          'permuta_decision',
+          'permuta_request',
+          'unavailability_60d',
+          'unavailability_updates'
+        ])
+        && (!('duty_tomorrow' in data.preferences) || data.preferences.duty_tomorrow is bool)
+        && (!('schedule_draft' in data.preferences) || data.preferences.schedule_draft is bool)
+        && (!('schedule_published' in data.preferences) || data.preferences.schedule_published is bool)
+        && (!('schedule_published_edit' in data.preferences) || data.preferences.schedule_published_edit is bool)
+        && (!('permuta_decision' in data.preferences) || data.preferences.permuta_decision is bool)
+        && (!('permuta_request' in data.preferences) || data.preferences.permuta_request is bool)
+        && (!('unavailability_60d' in data.preferences) || data.preferences.unavailability_60d is bool)
+        && (!('unavailability_updates' in data.preferences) || data.preferences.unavailability_updates is bool)
+        && data.updatedAt is timestamp;
     }
 
     function isValidRosterChange(data) {
@@ -440,7 +510,7 @@ service cloud.firestore {
         && data.memberId is string && data.memberId.size() >= 1 && data.memberId.size() <= 128
         && data.memberLabel is string && data.memberLabel.size() <= 120
         && data.changes is map
-        && data.changes.keys().hasOnly(['active', 'excluso', 'sup', 'fixo', 'legenda', 'grad', 'ant', 'crtecCode'])
+        && data.changes.keys().hasOnly(['active', 'excluso', 'sup', 'fixo', 'legenda', 'grad', 'ant', 'crtecCode', 'efetivo'])
         && (!('active' in data.changes) || data.changes.active is bool)
         && (!('excluso' in data.changes) || data.changes.excluso is bool)
         && (!('sup' in data.changes) || data.changes.sup is bool)
@@ -449,6 +519,7 @@ service cloud.firestore {
         && (!('grad' in data.changes) || (data.changes.grad is string && data.changes.grad.size() <= 20))
         && (!('ant' in data.changes) || (data.changes.ant is number && data.changes.ant >= 0 && data.changes.ant <= 999))
         && (!('crtecCode' in data.changes) || (data.changes.crtecCode is string && data.changes.crtecCode.size() <= 10))
+        && (!('efetivo' in data.changes) || (data.changes.efetivo is string && (data.changes.efetivo == '' || isValidEfetivoId(data.changes.efetivo))))
         && data.note is string && data.note.size() <= 300
         && data.applied is bool
         && (!('appliedAt' in data) || data.appliedAt is timestamp)
@@ -471,7 +542,7 @@ service cloud.firestore {
         && isValidId(data.memberId)
         && data.effectiveDate is string && data.effectiveDate.size() == 10 && data.effectiveDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.changes is map
-        && data.changes.keys().hasOnly(['active', 'excluso', 'sup', 'fixo', 'legenda', 'grad', 'ant', 'crtecCode'])
+        && data.changes.keys().hasOnly(['active', 'excluso', 'sup', 'fixo', 'legenda', 'grad', 'ant', 'crtecCode', 'efetivo'])
         && (!('active' in data.changes) || data.changes.active is bool)
         && (!('excluso' in data.changes) || data.changes.excluso is bool)
         && (!('sup' in data.changes) || data.changes.sup is bool)
@@ -480,6 +551,7 @@ service cloud.firestore {
         && (!('grad' in data.changes) || (data.changes.grad is string && data.changes.grad.size() <= 20))
         && (!('ant' in data.changes) || (data.changes.ant is number && data.changes.ant >= 0 && data.changes.ant <= 999))
         && (!('crtecCode' in data.changes) || (data.changes.crtecCode is string && data.changes.crtecCode.size() <= 10))
+        && (!('efetivo' in data.changes) || (data.changes.efetivo is string && (data.changes.efetivo == '' || isValidEfetivoId(data.changes.efetivo))))
         && (!('isBaseline' in data) || data.isBaseline is bool)
         && data.note is string && data.note.size() <= 300
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
@@ -550,6 +622,18 @@ service cloud.firestore {
       allow delete: if isValidId(configId) && isAdmin();
     }
 
+    match /efetivos/{efetivoId} {
+      allow get: if isValidId(efetivoId) && isAuthorizedMember();
+      allow list: if isAuthorizedMember();
+      allow create: if isValidId(efetivoId) && isSuperAdmin()
+        && isValidEfetivo(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(efetivoId) && isSuperAdmin()
+        && isValidEfetivo(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(efetivoId) && isSuperAdmin();
+    }
+
     match /roster/{memberId} {
       allow get: if isValidId(memberId) && isAuthorizedMember();
       allow list: if isAuthorizedMember();
@@ -612,18 +696,10 @@ service cloud.firestore {
         && isValidMonthlySchedule(incoming())
         && incoming().monthKey == monthKey
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(monthKey)
+      allow update: if isValidId(monthKey) && isAdmin()
         && isValidMonthlySchedule(incoming())
         && incoming().monthKey == existing().monthKey
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            isAuthorizedMember()
-            && existing().status != 'archived'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['days', 'updatedAt', 'updatedBy'])
-          )
-        );
+        && incoming().updatedAt == request.time;
       allow delete: if isValidId(monthKey) && isAdmin();
     }
 
@@ -771,6 +847,27 @@ service cloud.firestore {
       allow delete: if isValidId(notifId) && isSuperAdmin();
     }
 
+    match /notification_preferences/{uid} {
+      allow get: if isValidId(uid) && isAuthorizedMember() && (
+        isSuperAdmin() || request.auth.uid == uid
+      );
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isAuthorizedMember()
+        && isValidNotificationPreferences(incoming())
+        && uid == request.auth.uid
+        && incoming().uid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isAuthorizedMember()
+        && isValidNotificationPreferences(incoming())
+        && uid == request.auth.uid
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isAuthorizedMember() && (
+        isSuperAdmin() || request.auth.uid == uid
+      );
+    }
+
     match /permutas/{permutaId} {
       allow get: if isValidId(permutaId) && isAuthorizedMember();
       allow list: if isAuthorizedMember();
@@ -778,6 +875,8 @@ service cloud.firestore {
         && isValidPermuta(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && incoming().requesterUid == request.auth.uid
+        && (!('solicitanteUid' in incoming()) || incoming().solicitanteUid == request.auth.uid)
         && (
           (
             isAdmin()
@@ -798,18 +897,18 @@ service cloud.firestore {
             && incoming().responseNote == ''
             && incoming().calendarSyncStatus == 'not_needed'
             && incoming().calendarSyncNote == ''
-            && incoming().requesterUid == request.auth.uid
             && exists(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower()))
-            && incoming().requesterLegenda == get(/databases/$(database)/documents/team_members/$(request.auth.token.email.lower())).data.legenda
           )
         );
       allow update: if isValidId(permutaId) && isAuthorizedMember()
         && isValidPermuta(incoming())
         && incoming().requesterUid == existing().requesterUid
+        && (!('solicitanteUid' in existing()) || ('solicitanteUid' in incoming() && incoming().solicitanteUid == existing().solicitanteUid))
         && incoming().requesterEmail == existing().requesterEmail
         && incoming().requesterLegenda == existing().requesterLegenda
         && incoming().targetLegenda == existing().targetLegenda
         && incoming().type == existing().type
+        && (!('efetivo' in existing()) || ('efetivo' in incoming() && incoming().efetivo == existing().efetivo))
         && incoming().fromMonthKey == existing().fromMonthKey
         && incoming().fromDay == existing().fromDay
         && incoming().fromDate == existing().fromDate
@@ -820,7 +919,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            existing().status == 'approved'
+            existing().status in ['approved', 'rejected']
             && isPermutaParty(existing())
             && incoming().status == existing().status
             && incoming().respondedByUid == existing().respondedByUid
@@ -837,25 +936,9 @@ service cloud.firestore {
           (
             existing().status == 'pending'
             && incoming().status == 'cancelled'
-            && isPermutaRequester(existing())
+            && existing().requesterUid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'respondedByUid', 'respondedByName', 'respondedByRole', 'responseNote', 'updatedAt'
-            ])
-          ) ||
-          (
-            existing().status == 'pending'
-            && incoming().status in ['approved', 'rejected']
-            && isPermutaTarget(existing())
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'respondedByUid', 'respondedByName', 'respondedByRole', 'responseNote',
-              'calendarSyncStatus', 'calendarSyncNote', 'updatedAt'
-            ])
-          ) ||
-          (
-            existing().status == 'approved'
-            && existing().respondedByUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'calendarSyncStatus', 'calendarSyncNote', 'updatedAt'
             ])
           )
         );

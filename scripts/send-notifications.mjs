@@ -145,18 +145,76 @@ function resolveMemberLegendaAtDate(
   return resolved;
 }
 
+function mapNotificationTypeToPreferenceKey(type) {
+  switch (String(type || '').trim()) {
+    case 'duty_tomorrow':
+      return 'duty_tomorrow';
+    case 'schedule_draft':
+      return 'schedule_draft';
+    case 'schedule_published':
+      return 'schedule_published';
+    case 'schedule_published_edit':
+      return 'schedule_published_edit';
+    case 'permuta_request':
+    case 'permuta_request_cancelled':
+      return 'permuta_request';
+    case 'permuta_response':
+    case 'permuta_undone':
+    case 'permuta_cancelled':
+      return 'permuta_decision';
+    case 'unavailability_60d':
+      return 'unavailability_60d';
+    case 'unavailability_created':
+    case 'unavailability_updated':
+    case 'unavailability_deleted':
+      return 'unavailability_updates';
+    default:
+      return null;
+  }
+}
+
 async function loadActiveTokensByLegenda(db, todayIso) {
-  const [tokensSnap, teamSnap, rosterSnap, rosterPrivSnap, historySnap] =
-    await Promise.all([
-      db.collection('push_tokens').where('enabled', '==', true).get(),
-      db.collection('team_members').get(),
-      db.collection('roster').get(),
-      db.collection('roster_private').get(),
-      db
-        .collection('roster_history')
-        .get()
-        .catch(() => ({ docs: [] })),
-    ]);
+  const [
+    tokensSnap,
+    teamSnap,
+    rosterSnap,
+    rosterPrivSnap,
+    historySnap,
+    prefsSnap,
+  ] = await Promise.all([
+    db.collection('push_tokens').where('enabled', '==', true).get(),
+    db.collection('team_members').get(),
+    db.collection('roster').get(),
+    db.collection('roster_private').get(),
+    db
+      .collection('roster_history')
+      .get()
+      .catch(() => ({ docs: [] })),
+    db
+      .collection('notification_preferences')
+      .get()
+      .catch(() => ({ docs: [] })),
+  ]);
+
+  const prefsByUid = new Map();
+  const prefsByMemberId = new Map();
+  const prefsByEmail = new Map();
+  for (const d of prefsSnap.docs || []) {
+    const data = d.data() || {};
+    const prefs =
+      data.preferences && typeof data.preferences === 'object'
+        ? data.preferences
+        : null;
+    if (!prefs) continue;
+    const uidKey = String(data.uid || d.id || '').trim();
+    const memberIdKey = String(data.memberId || '').trim();
+    const emailKey = String(data.emailLower || '')
+      .trim()
+      .toLowerCase();
+    if (uidKey) prefsByUid.set(uidKey, prefs);
+    if (memberIdKey) prefsByMemberId.set(memberIdKey, prefs);
+    if (emailKey) prefsByEmail.set(emailKey, prefs);
+  }
 
   const historyByMember = groupHistoryByMember(historySnap);
   const emailToLegenda = new Map();
@@ -257,7 +315,14 @@ async function loadActiveTokensByLegenda(db, todayIso) {
     }
   }
 
-  return { tokensByLegenda, tokensByMemberId, allTokens };
+  return {
+    tokensByLegenda,
+    tokensByMemberId,
+    allTokens,
+    prefsByUid,
+    prefsByMemberId,
+    prefsByEmail,
+  };
 }
 
 async function sendToTokens({
@@ -726,9 +791,15 @@ async function main() {
     return;
   }
 
-  // Só carrega push_tokens e cadastro quando realmente há notificações pendentes
-  const { tokensByLegenda, tokensByMemberId, allTokens } =
-    await loadActiveTokensByLegenda(db, todayIso);
+  // Só carrega push_tokens, preferências e cadastro quando realmente há notificações pendentes
+  const {
+    tokensByLegenda,
+    tokensByMemberId,
+    allTokens,
+    prefsByUid,
+    prefsByMemberId,
+    prefsByEmail,
+  } = await loadActiveTokensByLegenda(db, todayIso);
   console.log(
     `Processando ${pendingItems.length} notificação(ões) pendente(s) | Dispositivos ativos: ${allTokens.length}.`
   );
@@ -784,8 +855,7 @@ async function main() {
             }
           }
         }
-      }
-      if (recipientTokens.length === 0) {
+      } else {
         for (const leg of targetLegendas) {
           for (const tok of tokensByLegenda.get(leg) || []) {
             if (!seenTokenIds.has(tok.id)) {
@@ -795,6 +865,20 @@ async function main() {
           }
         }
       }
+    }
+
+    // Filtra por preferências individuais do usuário (por padrão todas ativas)
+    const prefKey = mapNotificationTypeToPreferenceKey(item.type);
+    if (prefKey && recipientTokens.length > 0) {
+      recipientTokens = recipientTokens.filter((tok) => {
+        const userPrefs =
+          (tok.uid && prefsByUid.get(tok.uid)) ||
+          (tok.memberId && prefsByMemberId.get(tok.memberId)) ||
+          (tok.emailLower && prefsByEmail.get(tok.emailLower)) ||
+          null;
+        if (!userPrefs) return true;
+        return userPrefs[prefKey] !== false;
+      });
     }
 
     const res = await sendToTokens({

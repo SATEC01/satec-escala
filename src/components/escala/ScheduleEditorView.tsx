@@ -19,6 +19,11 @@ import type {
   UnavailabilityRecord,
 } from '../../types/escala';
 import {
+  DEFAULT_EFETIVO_TURNO1_ID,
+  DEFAULT_EFETIVO_TURNO2_ID,
+  normalizeEfetivo,
+} from '../../types/escala';
+import {
   autoDistributeOpenDays,
   computeMemberStats,
   formatIsoDate,
@@ -43,6 +48,12 @@ interface ScheduleEditorViewProps {
   minRestShifts: number;
   isAdmin: boolean;
   userLegenda: string;
+  dualTeamMode?: boolean;
+  activeTeamLabel?: string;
+  turno1Label?: string;
+  turno2Label?: string;
+  turno1EfetivoId?: string;
+  turno2EfetivoId?: string;
   onSaveSchedule: (
     updated: MonthlySchedule,
     auditInfo?: { category: AuditLogCategory; message: string }
@@ -65,14 +76,26 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   minRestShifts,
   isAdmin,
   userLegenda,
+  dualTeamMode = false,
+  activeTeamLabel = '',
+  turno1Label = 'IOP',
+  turno2Label = 'COM',
+  turno1EfetivoId = DEFAULT_EFETIVO_TURNO1_ID,
+  turno2EfetivoId = DEFAULT_EFETIVO_TURNO2_ID,
   onSaveSchedule,
   onDeleteSchedule,
   onOpenQuantitative,
 }) => {
   const [draftDays, setDraftDays] = useState<DayScheduleRow[]>(schedule.days);
   const [draftNotes, setDraftNotes] = useState(schedule.notes);
-  const [highlightLeg, setHighlightLeg] = useState<string>(
-    !isAdmin && userLegenda ? userLegenda : ''
+  const [highlightTarget, setHighlightTarget] = useState<{
+    legenda: string;
+    slot: 'all' | 'turno1' | 'turno2';
+    memberId?: string;
+  } | null>(
+    !isAdmin && userLegenda
+      ? { legenda: userLegenda.trim().toUpperCase(), slot: 'all' }
+      : null
   );
   const [showAllDistribution, setShowAllDistribution] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -91,7 +114,9 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const hasConfiguredCalendars = Boolean(
-    settings.agendaConviteId.trim() || settings.agendaEscalaId.trim()
+    settings.agendaConviteId.trim() ||
+      settings.agendaEscalaId.trim() ||
+      (settings.agendaEscalaTurno2Id || '').trim()
   );
   const requiresTypedConfirm = schedule.status !== 'draft';
   const monthLabel = `${MONTH_NAMES_PT[schedule.month - 1]}/${schedule.year}`;
@@ -102,25 +127,80 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     [roster]
   );
 
+  const turno1Roster = useMemo(
+    () =>
+      dualTeamMode
+        ? activeRoster.filter(
+            (m) => normalizeEfetivo(m.efetivo) === normalizeEfetivo(turno1EfetivoId)
+          )
+        : activeRoster,
+    [dualTeamMode, activeRoster, turno1EfetivoId]
+  );
+
+  const turno2Roster = useMemo(
+    () =>
+      dualTeamMode
+        ? activeRoster.filter(
+            (m) => normalizeEfetivo(m.efetivo) === normalizeEfetivo(turno2EfetivoId)
+          )
+        : [],
+    [dualTeamMode, activeRoster, turno2EfetivoId]
+  );
+
+  const turno1MemberIdByLeg = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of turno1Roster) {
+      map.set(m.legenda.trim().toUpperCase(), m.id);
+    }
+    return map;
+  }, [turno1Roster]);
+
+  const turno2MemberIdByLeg = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of turno2Roster) {
+      map.set(m.legenda.trim().toUpperCase(), m.id);
+    }
+    return map;
+  }, [turno2Roster]);
+
   const { totalQuotasAllocated, quotaGap } = useMemo(() => {
-    const quotaByLeg = new Map(
-      schedule.quotas.map((q) => [
-        q.legenda.trim().toUpperCase(),
-        Number(q.targetShifts) || 0,
-      ])
-    );
-    const allocated = activeRoster.reduce(
-      (sum, m) => sum + (quotaByLeg.get(m.legenda.trim().toUpperCase()) ?? 0),
-      0
-    );
+    const quotaByMemberId = new Map<string, number>();
+    const legacyQuotaByLeg = new Map<string, number>();
+    for (const q of schedule.quotas) {
+      const val = Number(q.targetShifts) || 0;
+      if (q.memberId) {
+        quotaByMemberId.set(q.memberId, val);
+      } else {
+        legacyQuotaByLeg.set(q.legenda.trim().toUpperCase(), val);
+      }
+    }
+    const allocated = activeRoster.reduce((sum, m) => {
+      const byId = quotaByMemberId.get(m.id);
+      if (byId !== undefined) return sum + byId;
+      return sum + (legacyQuotaByLeg.get(m.legenda.trim().toUpperCase()) ?? 0);
+    }, 0);
     return {
       totalQuotasAllocated: allocated,
       quotaGap: schedule.daysInMonth - allocated,
     };
   }, [schedule.quotas, schedule.daysInMonth, activeRoster]);
 
+  const hasAnyAssignedDay = useMemo(
+    () =>
+      draftDays.some(
+        (d) =>
+          (d.turno1 || '').trim() !== '' ||
+          (dualTeamMode && (d.turno2 || '').trim() !== '')
+      ),
+    [draftDays, dualTeamMode]
+  );
+
+  // Never hide already-populated schedules or Master's dual-team view behind the draft quota gate
   const isQuantitativoUnclosed =
-    schedule.status === 'draft' && quotaGap !== 0;
+    !dualTeamMode &&
+    schedule.status === 'draft' &&
+    quotaGap !== 0 &&
+    !hasAnyAssignedDay;
 
   const workingSchedule: MonthlySchedule = useMemo(
     () => ({
@@ -132,20 +212,37 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   );
 
   const stats = useMemo(
-    () => computeMemberStats(workingSchedule, roster, settings),
-    [workingSchedule, roster, settings]
+    () =>
+      computeMemberStats(workingSchedule, roster, settings, {
+        dualTeamMode,
+        turno2EfetivoId,
+      }),
+    [workingSchedule, roster, settings, dualTeamMode, turno2EfetivoId]
   );
 
   const visibleStats = useMemo(() => {
-    if (showAllDistribution) return stats;
-    const fixoByLeg = new Map(
-      activeRoster.map((m) => [m.legenda.toUpperCase(), m.fixo !== false])
-    );
-    return stats.filter((st) => {
-      const isFixo = fixoByLeg.get(st.legenda.toUpperCase()) ?? true;
-      return isFixo || st.scheduledShifts > 0 || st.targetShifts > 0;
+    const base = showAllDistribution
+      ? stats
+      : stats.filter((st) => {
+          const member = activeRoster.find(
+            (m) =>
+              (st.memberId && m.id === st.memberId) ||
+              m.legenda.toUpperCase() === st.legenda.toUpperCase()
+          );
+          const isFixo = member ? member.fixo !== false : true;
+          return isFixo || st.scheduledShifts > 0 || st.targetShifts > 0;
+        });
+
+    if (!dualTeamMode) return base;
+    // Group IOP first, then COM, preserving antiguidade within each team
+    const t2Norm = normalizeEfetivo(turno2EfetivoId);
+    return [...base].sort((a, b) => {
+      const aGroup = normalizeEfetivo(a.efetivo) === t2Norm ? 2 : 1;
+      const bGroup = normalizeEfetivo(b.efetivo) === t2Norm ? 2 : 1;
+      if (aGroup !== bGroup) return aGroup - bGroup;
+      return a.ant - b.ant;
     });
-  }, [stats, activeRoster, showAllDistribution]);
+  }, [stats, activeRoster, showAllDistribution, dualTeamMode, turno2EfetivoId]);
 
   const prevMonthDays = prevMonthSchedule?.days ?? [];
 
@@ -163,7 +260,10 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
 
   const totalConflictsCount = useMemo(() => {
     let count = 0;
-    draftDays.forEach((_, idx) => {
+    draftDays.forEach((row, idx) => {
+      const t1MemberId =
+        row.turno1MemberId ||
+        turno1MemberIdByLeg.get((row.turno1 || '').trim().toUpperCase());
       count += getSlotConflicts(
         draftDays,
         idx,
@@ -172,8 +272,25 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
         unavailabilities,
         schedule.year,
         schedule.month,
-        minRestShifts
+        minRestShifts,
+        t1MemberId
       ).length;
+      if (dualTeamMode) {
+        const t2MemberId =
+          row.turno2MemberId ||
+          turno2MemberIdByLeg.get((row.turno2 || '').trim().toUpperCase());
+        count += getSlotConflicts(
+          draftDays,
+          idx,
+          'turno2',
+          prevMonthDays,
+          unavailabilities,
+          schedule.year,
+          schedule.month,
+          minRestShifts,
+          t2MemberId
+        ).length;
+      }
     });
     return count;
   }, [
@@ -183,25 +300,32 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     schedule.year,
     schedule.month,
     minRestShifts,
+    dualTeamMode,
+    turno1MemberIdByLeg,
+    turno2MemberIdByLeg,
   ]);
 
   const updateDayField = (
     idx: number,
-    field: 'turno1',
+    field: 'turno1' | 'turno2',
     value: string
   ) => {
     if (!isAdmin) return;
+    const upper = value.toUpperCase();
+    const resolvedId =
+      field === 'turno1'
+        ? turno1MemberIdByLeg.get(upper) || ''
+        : turno2MemberIdByLeg.get(upper) || '';
     setFeedbackBanner(null);
     setDraftDays((prev) =>
       prev.map((row, i) =>
         i === idx
           ? {
               ...row,
-              [field]: value.toUpperCase(),
-              turno2: '',
-              exp: '',
-              inst: '',
-              mis: '',
+              [field]: upper,
+              ...(field === 'turno1'
+                ? { turno1MemberId: resolvedId }
+                : { turno2MemberId: resolvedId }),
             }
           : row
       )
@@ -209,7 +333,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
   };
 
   const handleAutoDistribute = () => {
-    if (!isAdmin || openDaysCount === 0) return;
+    if (!isAdmin || dualTeamMode || openDaysCount === 0) return;
 
     const result = autoDistributeOpenDays({
       days: draftDays,
@@ -270,14 +394,25 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     try {
       const changedDays: string[] = [];
       draftDays.forEach((d, idx) => {
-        const prev = (schedule.days[idx]?.turno1 || '').trim().toUpperCase();
-        const next = (d.turno1 || '').trim().toUpperCase();
-        if (prev !== next) {
+        const prev1 = (schedule.days[idx]?.turno1 || '').trim().toUpperCase();
+        const next1 = (d.turno1 || '').trim().toUpperCase();
+        if (prev1 !== next1) {
           changedDays.push(
-            `Dia ${String(d.day).padStart(2, '0')} (${prev || '—'} → ${
-              next || '—'
-            })`
+            `Dia ${String(d.day).padStart(2, '0')}${
+              dualTeamMode ? ` ${turno1Label}` : ''
+            } (${prev1 || '—'} → ${next1 || '—'})`
           );
+        }
+        if (dualTeamMode) {
+          const prev2 = (schedule.days[idx]?.turno2 || '').trim().toUpperCase();
+          const next2 = (d.turno2 || '').trim().toUpperCase();
+          if (prev2 !== next2) {
+            changedDays.push(
+              `Dia ${String(d.day).padStart(2, '0')} ${turno2Label} (${
+                prev2 || '—'
+              } → ${next2 || '—'})`
+            );
+          }
         }
       });
       const notesChanged = draftNotes !== schedule.notes;
@@ -368,13 +503,23 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
     }
   };
 
+  const isSlotHighlighted = (
+    value: string,
+    slot: 'turno1' | 'turno2'
+  ): boolean => {
+    if (!highlightTarget) return false;
+    const clean = value.trim().toUpperCase();
+    if (!clean || clean !== highlightTarget.legenda) return false;
+    if (highlightTarget.slot === 'all') return true;
+    return highlightTarget.slot === slot;
+  };
+
   const getCellStyle = (
     value: string,
-    conflicts: ReturnType<typeof getSlotConflicts>
+    conflicts: ReturnType<typeof getSlotConflicts>,
+    slot: 'turno1' | 'turno2' = 'turno1'
   ) => {
-    const clean = value.trim().toUpperCase();
-    const isHighlighted =
-      highlightLeg !== '' && clean === highlightLeg.toUpperCase();
+    const isHighlighted = isSlotHighlighted(value, slot);
 
     if (conflicts.some((c) => c.severity === 'ind')) {
       return 'bg-red-100 border-red-500 text-red-900 font-semibold focus:ring-red-500';
@@ -672,9 +817,11 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
             <button
               type="button"
               onClick={handleAutoDistribute}
-              disabled={isSaving || openDaysCount === 0}
+              disabled={isSaving || dualTeamMode || openDaysCount === 0}
               title={
-                openDaysCount > 0
+                dualTeamMode
+                  ? `Selecione ${turno1Label} ou ${turno2Label} no topo para distribuir automaticamente.`
+                  : openDaysCount > 0
                   ? `Distribuir automaticamente os supervisores nos ${openDaysCount} ${
                       openDaysCount === 1 ? 'dia em aberto' : 'dias em aberto'
                     } (folga mínima e equilíbrio de FDS)`
@@ -760,7 +907,15 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
       <div className="flex flex-col xl:flex-row gap-6 items-start">
         <section className="w-full xl:w-auto shrink-0 rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="table-fixed w-full sm:w-[430px] text-left border-collapse text-xs">
+            <table
+              className={`table-fixed w-full text-left border-collapse text-xs ${
+                dualTeamMode
+                  ? isAdmin
+                    ? 'sm:w-[630px]'
+                    : 'sm:w-[515px]'
+                  : 'sm:w-[430px]'
+              }`}
+            >
               <thead>
                 <tr className="bg-slate-50 font-semibold text-slate-600">
                   <th
@@ -777,22 +932,59 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                   </th>
                   <th
                     colSpan={isAdmin ? 3 : 2}
-                    className="pt-2 pb-1 px-2 text-center border-b border-slate-200"
+                    className={`pt-2 pb-1 px-2 text-center border-b border-slate-200 ${
+                      dualTeamMode ? 'border-l border-slate-200' : ''
+                    }`}
                   >
-                    Legenda
+                    {dualTeamMode
+                      ? `SUP ${turno1Label}`
+                      : activeTeamLabel
+                      ? `Legenda · ${activeTeamLabel}`
+                      : 'Legenda'}
                   </th>
+                  {dualTeamMode && (
+                    <th
+                      colSpan={isAdmin ? 3 : 2}
+                      className="pt-2 pb-1 px-2 text-center border-b border-l border-slate-200 text-teal-800 bg-teal-50/40"
+                    >
+                      SUP {turno2Label}
+                    </th>
+                  )}
                   <th
                     rowSpan={2}
-                    className="py-2 px-2 text-center w-28 border-b border-slate-200 align-middle"
+                    className={`py-2 px-2 text-center w-28 border-b border-slate-200 align-middle ${
+                      dualTeamMode ? 'border-l border-slate-200' : ''
+                    }`}
                   >
                     Indisponível
                   </th>
                 </tr>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-500">
-                  <th className="py-1 px-1 text-center w-14">Original</th>
+                  <th
+                    className={`py-1 px-1 text-center w-14 ${
+                      dualTeamMode ? 'border-l border-slate-200' : ''
+                    }`}
+                  >
+                    Original
+                  </th>
                   <th className="py-1 px-1 text-center w-12">Salvo</th>
                   {isAdmin && (
                     <th className="py-1 px-1 text-center w-16">Selecionado</th>
+                  )}
+                  {dualTeamMode && (
+                    <>
+                      <th className="py-1 px-1 text-center w-14 border-l border-slate-200 bg-teal-50/30">
+                        Original
+                      </th>
+                      <th className="py-1 px-1 text-center w-12 bg-teal-50/30">
+                        Salvo
+                      </th>
+                      {isAdmin && (
+                        <th className="py-1 px-1 text-center w-16 bg-teal-50/30">
+                          Selecionado
+                        </th>
+                      )}
+                    </>
                   )}
                 </tr>
               </thead>
@@ -815,6 +1007,11 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                     row.day
                   );
 
+                  const t1MemberId =
+                    row.turno1MemberId ||
+                    turno1MemberIdByLeg.get(
+                      (row.turno1 || '').trim().toUpperCase()
+                    );
                   const c1 = getSlotConflicts(
                     draftDays,
                     idx,
@@ -823,8 +1020,28 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                     unavailabilities,
                     schedule.year,
                     schedule.month,
-                    minRestShifts
+                    minRestShifts,
+                    t1MemberId
                   );
+                  const t2MemberId = dualTeamMode
+                    ? row.turno2MemberId ||
+                      turno2MemberIdByLeg.get(
+                        (row.turno2 || '').trim().toUpperCase()
+                      )
+                    : undefined;
+                  const c2 = dualTeamMode
+                    ? getSlotConflicts(
+                        draftDays,
+                        idx,
+                        'turno2',
+                        prevMonthDays,
+                        unavailabilities,
+                        schedule.year,
+                        schedule.month,
+                        minRestShifts,
+                        t2MemberId
+                      )
+                    : [];
                   const dayInd = getDayUnavailabilities(
                     schedule.year,
                     schedule.month,
@@ -832,8 +1049,9 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                     unavailabilities
                   );
                   const isIndHighlighted =
-                    highlightLeg !== '' &&
-                    dayInd.legendas.includes(highlightLeg.toUpperCase());
+                    Boolean(highlightTarget) &&
+                    dayInd.legendas.includes(highlightTarget!.legenda);
+
                   const originalTurno1 = schedule.hasOriginalSnapshot
                     ? (schedule.originalDays[idx]?.turno1 || '')
                         .trim()
@@ -842,14 +1060,40 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                   const savedTurno1 = (schedule.days[idx]?.turno1 || '')
                     .trim()
                     .toUpperCase();
-                  const hasUnsavedChange =
+                  const hasUnsavedChange1 =
                     savedTurno1 !== row.turno1.trim().toUpperCase();
-                  const isOrigHighlighted =
-                    highlightLeg !== '' &&
-                    originalTurno1 === highlightLeg.toUpperCase();
-                  const isSavedHighlighted =
-                    highlightLeg !== '' &&
-                    savedTurno1 === highlightLeg.toUpperCase();
+                  const isOrigHighlighted1 = isSlotHighlighted(
+                    originalTurno1,
+                    'turno1'
+                  );
+                  const isSavedHighlighted1 = isSlotHighlighted(
+                    savedTurno1,
+                    'turno1'
+                  );
+
+                  const originalTurno2 =
+                    dualTeamMode && schedule.hasOriginalSnapshot
+                      ? (schedule.originalDays[idx]?.turno2 || '')
+                          .trim()
+                          .toUpperCase()
+                      : '';
+                  const savedTurno2 = dualTeamMode
+                    ? (schedule.days[idx]?.turno2 || '').trim().toUpperCase()
+                    : '';
+                  const hasUnsavedChange2 =
+                    dualTeamMode &&
+                    savedTurno2 !== (row.turno2 || '').trim().toUpperCase();
+                  const isOrigHighlighted2 =
+                    dualTeamMode &&
+                    isSlotHighlighted(originalTurno2, 'turno2');
+                  const isSavedHighlighted2 =
+                    dualTeamMode && isSlotHighlighted(savedTurno2, 'turno2');
+
+                  const dayIso = formatIsoDate(
+                    schedule.year,
+                    schedule.month,
+                    row.day
+                  );
 
                   return (
                     <tr
@@ -874,7 +1118,13 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                       >
                         {wdShort}
                       </td>
-                      <td className="py-1 px-1">
+
+                      {/* Turno 1 (or active single team) */}
+                      <td
+                        className={`py-1 px-1 ${
+                          dualTeamMode ? 'border-l border-slate-100' : ''
+                        }`}
+                      >
                         <div
                           title={
                             schedule.hasOriginalSnapshot
@@ -882,7 +1132,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                               : 'Será preenchido ao publicar na Agenda'
                           }
                           className={`py-1 text-center font-mono text-xs rounded border select-none ${
-                            isOrigHighlighted
+                            isOrigHighlighted1
                               ? 'bg-teal-100 border-teal-600 text-teal-950 font-bold'
                               : schedule.hasOriginalSnapshot &&
                                 originalTurno1 !== savedTurno1
@@ -898,12 +1148,12 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                           title={
                             !isAdmin && c1.length > 0
                               ? c1.map((c) => c.detail).join(' | ')
-                              : hasUnsavedChange
+                              : hasUnsavedChange1
                               ? `Último salvo: ${savedTurno1 || '—'}`
                               : `Salvo: ${savedTurno1 || '—'}`
                           }
                           className={`py-1 text-center font-mono text-xs rounded border select-none ${
-                            hasUnsavedChange
+                            hasUnsavedChange1
                               ? 'bg-amber-100 border-amber-300 text-amber-900 font-bold'
                               : !isAdmin &&
                                 c1.some((c) => c.severity === 'ind')
@@ -911,7 +1161,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                               : !isAdmin &&
                                 c1.some((c) => c.severity === 'dobra')
                               ? 'bg-fuchsia-100 border-fuchsia-400 text-fuchsia-950 font-semibold'
-                              : isSavedHighlighted
+                              : isSavedHighlighted1
                               ? 'bg-teal-100 border-teal-600 text-teal-950 font-bold'
                               : 'bg-slate-50 border-slate-200/80 text-slate-700 font-medium'
                           }`}
@@ -929,10 +1179,13 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                             title={
                               c1.map((c) => c.detail).join(' | ') || undefined
                             }
-                            aria-label={`Dia ${row.day} Legenda`}
+                            aria-label={`Dia ${row.day} ${
+                              dualTeamMode ? `SUP ${turno1Label}` : 'Legenda'
+                            }`}
                             className={`w-full px-1 py-1 text-center font-mono text-xs rounded border focus:outline-none focus:ring-1 focus:ring-teal-600 ${getCellStyle(
                               row.turno1,
-                              c1
+                              c1,
+                              'turno1'
                             )}`}
                           >
                             <option
@@ -941,12 +1194,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                             >
                               —
                             </option>
-                            {activeRoster.map((m) => {
-                              const dayIso = formatIsoDate(
-                                schedule.year,
-                                schedule.month,
-                                row.day
-                              );
+                            {turno1Roster.map((m) => {
                               const isIndOption = isBlockedForDutyOnDate(
                                 dayIso,
                                 m.legenda,
@@ -971,7 +1219,116 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                         </td>
                       )}
 
-                      <td className="py-1 px-2">
+                      {/* Turno 2 (Master "Todos" dual-team view) */}
+                      {dualTeamMode && (
+                        <>
+                          <td className="py-1 px-1 border-l border-slate-200/80 bg-teal-50/15">
+                            <div
+                              title={
+                                schedule.hasOriginalSnapshot
+                                  ? `Original publicado (${turno2Label}): ${
+                                      originalTurno2 || '—'
+                                    }`
+                                  : 'Será preenchido ao publicar na Agenda'
+                              }
+                              className={`py-1 text-center font-mono text-xs rounded border select-none ${
+                                isOrigHighlighted2
+                                  ? 'bg-teal-100 border-teal-600 text-teal-950 font-bold'
+                                  : schedule.hasOriginalSnapshot &&
+                                    originalTurno2 !== savedTurno2
+                                  ? 'bg-slate-100 border-slate-300 text-slate-800 font-semibold'
+                                  : 'bg-slate-50 border-slate-200/80 text-slate-500'
+                              }`}
+                            >
+                              {originalTurno2 || '—'}
+                            </div>
+                          </td>
+                          <td className="py-1 px-1 bg-teal-50/15">
+                            <div
+                              title={
+                                !isAdmin && c2.length > 0
+                                  ? c2.map((c) => c.detail).join(' | ')
+                                  : hasUnsavedChange2
+                                  ? `Último salvo (${turno2Label}): ${
+                                      savedTurno2 || '—'
+                                    }`
+                                  : `Salvo (${turno2Label}): ${
+                                      savedTurno2 || '—'
+                                    }`
+                              }
+                              className={`py-1 text-center font-mono text-xs rounded border select-none ${
+                                hasUnsavedChange2
+                                  ? 'bg-amber-100 border-amber-300 text-amber-900 font-bold'
+                                  : !isAdmin &&
+                                    c2.some((c) => c.severity === 'ind')
+                                  ? 'bg-red-100 border-red-500 text-red-900 font-semibold'
+                                  : !isAdmin &&
+                                    c2.some((c) => c.severity === 'dobra')
+                                  ? 'bg-fuchsia-100 border-fuchsia-400 text-fuchsia-950 font-semibold'
+                                  : isSavedHighlighted2
+                                  ? 'bg-teal-100 border-teal-600 text-teal-950 font-bold'
+                                  : 'bg-slate-50 border-slate-200/80 text-teal-900 font-medium'
+                              }`}
+                            >
+                              {savedTurno2 || '—'}
+                            </div>
+                          </td>
+                          {isAdmin && (
+                            <td className="py-1 px-1 bg-teal-50/15">
+                              <select
+                                value={row.turno2 || ''}
+                                onChange={(e) =>
+                                  updateDayField(idx, 'turno2', e.target.value)
+                                }
+                                title={
+                                  c2.map((c) => c.detail).join(' | ') ||
+                                  undefined
+                                }
+                                aria-label={`Dia ${row.day} SUP ${turno2Label}`}
+                                className={`w-full px-1 py-1 text-center font-mono text-xs rounded border focus:outline-none focus:ring-1 focus:ring-teal-600 ${getCellStyle(
+                                  row.turno2 || '',
+                                  c2,
+                                  'turno2'
+                                )}`}
+                              >
+                                <option
+                                  value=""
+                                  className="bg-white text-slate-900 font-normal"
+                                >
+                                  —
+                                </option>
+                                {turno2Roster.map((m) => {
+                                  const isIndOption = isBlockedForDutyOnDate(
+                                    dayIso,
+                                    m.legenda,
+                                    unavailabilities,
+                                    m.id
+                                  ).blocked;
+                                  return (
+                                    <option
+                                      key={m.id}
+                                      value={m.legenda}
+                                      className={
+                                        isIndOption
+                                          ? 'bg-red-100 text-red-800 font-semibold'
+                                          : 'bg-white text-slate-900 font-normal'
+                                      }
+                                    >
+                                      {m.legenda}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </td>
+                          )}
+                        </>
+                      )}
+
+                      <td
+                        className={`py-1 px-2 ${
+                          dualTeamMode ? 'border-l border-slate-100' : ''
+                        }`}
+                      >
                         <div
                           title={dayInd.tooltip || undefined}
                           className={`px-2 py-1 font-mono text-xs text-center rounded truncate ${
@@ -1000,6 +1357,7 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
                   Distribuição
+                  {activeTeamLabel ? ` · ${activeTeamLabel}` : ''}
                 </h2>
                 <p className="text-[11px] text-slate-500">
                   Selecione para destacar
@@ -1030,14 +1388,37 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {visibleStats.map((st) => {
-                    const isSelected =
-                      highlightLeg &&
-                      st.legenda.toUpperCase() === highlightLeg.toUpperCase();
+                    const isTurno2Member =
+                      dualTeamMode &&
+                      normalizeEfetivo(st.efetivo) ===
+                        normalizeEfetivo(turno2EfetivoId);
+                    const memberSlot: 'turno1' | 'turno2' = isTurno2Member
+                      ? 'turno2'
+                      : 'turno1';
+                    const isSelected = Boolean(
+                      highlightTarget &&
+                        (highlightTarget.memberId && st.memberId
+                          ? highlightTarget.memberId === st.memberId
+                          : highlightTarget.legenda ===
+                              st.legenda.toUpperCase() &&
+                            (highlightTarget.slot === 'all' ||
+                              highlightTarget.slot === memberSlot))
+                    );
+                    const rowKey =
+                      st.memberId || `${memberSlot}-${st.legenda}`;
                     return (
                       <tr
-                        key={st.legenda}
+                        key={rowKey}
                         onClick={() =>
-                          setHighlightLeg(isSelected ? '' : st.legenda)
+                          setHighlightTarget(
+                            isSelected
+                              ? null
+                              : {
+                                  legenda: st.legenda.toUpperCase(),
+                                  slot: dualTeamMode ? memberSlot : 'all',
+                                  memberId: st.memberId,
+                                }
+                          )
                         }
                         className={`cursor-pointer transition-colors ${
                           isSelected ? 'bg-teal-50' : 'hover:bg-slate-50'
@@ -1045,12 +1426,29 @@ export const ScheduleEditorView: React.FC<ScheduleEditorViewProps> = ({
                       >
                         <td className="py-2 px-3">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono font-bold text-teal-800 w-4">
+                            <span
+                              className={`font-mono font-bold w-4 ${
+                                isTurno2Member
+                                  ? 'text-teal-700'
+                                  : 'text-slate-900'
+                              }`}
+                            >
                               {st.legenda}
                             </span>
                             <span className="text-slate-800 font-medium truncate max-w-[140px]">
                               {st.grad} {st.nomeGuerra}
                             </span>
+                            {dualTeamMode && (
+                              <span
+                                className={`ml-auto text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded ${
+                                  isTurno2Member
+                                    ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                                    : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                }`}
+                              >
+                                {isTurno2Member ? turno2Label : turno1Label}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-600">

@@ -19,23 +19,63 @@ export function parseGraduacoesList(raw?: string): string[] {
   return normalized ? normalized.split(',') : [];
 }
 
-export type EfetivoType = 'iop' | 'tel' | '';
+export type EfetivoType = string;
+
+export const DEFAULT_EFETIVO_TURNO1_ID = 'efetivo_1';
+export const DEFAULT_EFETIVO_TURNO2_ID = 'efetivo_2';
+
+export interface EfetivoRecord {
+  id: string;
+  sigla: string;
+  nome: string;
+  turnoSlot: 0 | 1 | 2;
+  order: number;
+  active: boolean;
+}
+
+export const DEFAULT_EFETIVOS: EfetivoRecord[] = [
+  {
+    id: DEFAULT_EFETIVO_TURNO1_ID,
+    sigla: 'IOP',
+    nome: 'Informática Operacional',
+    turnoSlot: 1,
+    order: 1,
+    active: true,
+  },
+  {
+    id: DEFAULT_EFETIVO_TURNO2_ID,
+    sigla: 'COM',
+    nome: 'Comunicações',
+    turnoSlot: 2,
+    order: 2,
+    active: true,
+  },
+];
 
 export function normalizeEfetivo(
   raw: unknown,
   fallbackIfMissing: EfetivoType = ''
 ): EfetivoType {
   if (raw === undefined || raw === null) return fallbackIfMissing;
-  const val = String(raw).trim().toLowerCase();
-  if (val === 'iop') return 'iop';
-  if (val === 'tel') return 'tel';
+  const val = String(raw).trim();
+  const lower = val.toLowerCase();
+  if (!lower || lower === 'outro' || lower === 'nenhum') return '';
+  if (lower === 'iop') return DEFAULT_EFETIVO_TURNO1_ID;
+  if (lower === 'tel' || lower === 'com') return DEFAULT_EFETIVO_TURNO2_ID;
+  if (/^[a-zA-Z0-9_-]{1,32}$/.test(val)) return val;
   return '';
 }
 
-export function formatEfetivoLabel(efetivo?: EfetivoType): string {
-  if (efetivo === 'iop') return 'IOP';
-  if (efetivo === 'tel') return 'TEL';
-  return 'Outro';
+export function formatEfetivoLabel(
+  efetivo?: EfetivoType,
+  efetivos: ReadonlyArray<EfetivoRecord> = DEFAULT_EFETIVOS
+): string {
+  const normalized = normalizeEfetivo(efetivo);
+  if (!normalized) return 'Outro';
+  const match = efetivos.find((e) => e.id === normalized);
+  if (match) return match.sigla;
+  const fallbackMatch = DEFAULT_EFETIVOS.find((e) => e.id === normalized);
+  return fallbackMatch ? fallbackMatch.sigla : normalized.toUpperCase();
 }
 
 export interface CrtecMapEntry {
@@ -46,6 +86,7 @@ export interface CrtecMapEntry {
 export interface GlobalSettings {
   escalante: string;
   escalanteAbrev: string;
+  chTcst: string;
   chTiop: string;
   chSti: string;
   chCtr: string;
@@ -61,6 +102,7 @@ export interface GlobalSettings {
   chInst: number;
   agendaConviteId: string;
   agendaEscalaId: string;
+  agendaEscalaTurno2Id: string;
   calDescricao: string;
   calLocal: string;
   turnoInicio: string;
@@ -144,6 +186,8 @@ export interface MonthlySchedule {
   notes: string;
   baseShifts?: number;
   unavailPerShift?: number;
+  baseShiftsTurno2?: number;
+  unavailPerShiftTurno2?: number;
   rosterSnapshot?: RosterMember[];
   publishedAt?: string;
   publishedBy?: string;
@@ -160,6 +204,7 @@ export interface RosterChangePatch {
   grad?: string;
   ant?: number;
   crtecCode?: string;
+  efetivo?: EfetivoType;
 }
 
 export interface RosterChangeRecord {
@@ -229,6 +274,8 @@ export interface CellConflict {
 }
 
 export interface MemberMonthStats {
+  memberId?: string;
+  efetivo?: EfetivoType;
   legenda: string;
   nomeGuerra: string;
   grad: string;
@@ -302,7 +349,34 @@ export type AuditLogCategory =
   | 'parametros'
   | 'servico24h'
   | 'agenda'
+  | 'notificacoes'
   | 'sistema';
+
+export type NotificationPreferenceKey =
+  | 'duty_tomorrow'
+  | 'schedule_draft'
+  | 'schedule_published'
+  | 'schedule_published_edit'
+  | 'permuta_decision'
+  | 'permuta_request'
+  | 'unavailability_60d'
+  | 'unavailability_updates';
+
+export type NotificationPreferencesMap = Record<
+  NotificationPreferenceKey,
+  boolean
+>;
+
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferencesMap = {
+  duty_tomorrow: true,
+  schedule_draft: true,
+  schedule_published: true,
+  schedule_published_edit: true,
+  permuta_decision: true,
+  permuta_request: true,
+  unavailability_60d: true,
+  unavailability_updates: true,
+};
 
 export interface AuditLogEntry {
   id: string;
@@ -325,6 +399,10 @@ export type PermutaCalendarSyncStatus =
 export interface PermutaRecord {
   id: string;
   type: PermutaType;
+  solicitanteUid?: string;
+  solicitanteName?: string;
+  solicitanteEmail?: string;
+  solicitanteLegenda?: string;
   requesterUid: string;
   requesterEmail: string;
   requesterName: string;
@@ -348,6 +426,7 @@ export interface PermutaRecord {
   responseNote: string;
   calendarSyncStatus: PermutaCalendarSyncStatus;
   calendarSyncNote: string;
+  efetivo?: EfetivoType;
   acknowledgedByLegendas?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;

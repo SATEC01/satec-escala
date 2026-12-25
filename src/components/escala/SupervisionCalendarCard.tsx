@@ -13,6 +13,11 @@ import type {
   RosterMember,
 } from '../../types/escala';
 import {
+  DEFAULT_EFETIVO_TURNO1_ID,
+  DEFAULT_EFETIVO_TURNO2_ID,
+  normalizeEfetivo,
+} from '../../types/escala';
+import {
   addDaysIso,
   formatIsoDate,
   getAdjacentMonthKey,
@@ -30,6 +35,10 @@ interface SupervisionCalendarCardProps {
   roster: RosterMember[];
   settings: GlobalSettings;
   viewerLegenda?: string;
+  turno1Label?: string;
+  turno2Label?: string;
+  turno1EfetivoId?: string;
+  turno2EfetivoId?: string;
   onOpenScheduleMonth?: (monthKey: string) => void;
 }
 
@@ -81,6 +90,10 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
   roster,
   settings,
   viewerLegenda = '',
+  turno1Label = 'IOP',
+  turno2Label = 'COM',
+  turno1EfetivoId = DEFAULT_EFETIVO_TURNO1_ID,
+  turno2EfetivoId = DEFAULT_EFETIVO_TURNO2_ID,
   onOpenScheduleMonth,
 }) => {
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
@@ -139,10 +152,29 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
     return map;
   }, [roster]);
 
-  const formatSupervisorFull = (leg: string) => {
+  const rosterByEfetivoAndLeg = useMemo(() => {
+    const t1Map = new Map<string, RosterMember>();
+    const t2Map = new Map<string, RosterMember>();
+    const t1Norm = normalizeEfetivo(turno1EfetivoId);
+    const t2Norm = normalizeEfetivo(turno2EfetivoId);
+    for (const r of roster) {
+      const leg = r.legenda.trim().toUpperCase();
+      if (!leg) continue;
+      const ef = normalizeEfetivo(r.efetivo);
+      if (ef === t1Norm) t1Map.set(leg, r);
+      if (ef === t2Norm) t2Map.set(leg, r);
+    }
+    return { t1Map, t2Map };
+  }, [roster, turno1EfetivoId, turno2EfetivoId]);
+
+  const formatSupervisorFull = (leg: string, slot: 1 | 2 = 1) => {
     const clean = leg.trim().toUpperCase();
     if (!clean) return '';
-    const member = rosterByLegenda.get(clean);
+    const member =
+      (slot === 2
+        ? rosterByEfetivoAndLeg.t2Map.get(clean)
+        : rosterByEfetivoAndLeg.t1Map.get(clean)) ||
+      rosterByLegenda.get(clean);
     if (!member) return clean;
     return `${member.grad} ${member.nomeGuerra}`.trim();
   };
@@ -203,6 +235,12 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
   }, [dayLookup, todayIso]);
 
   const hasAnyStripData = stripDays.some((d) => d.entry !== null);
+
+  const hasAnyTurno2 = useMemo(
+    () =>
+      sortedMonths.some((m) => m.days.some((d) => d.turno2.trim() !== '')),
+    [sortedMonths]
+  );
 
   // Expanded monthly calendar data
   const { year: calYear, month: calMonth } = useMemo(
@@ -454,11 +492,25 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
               const isMine =
                 myLeg !== '' && (leg === myLeg || leg2 === myLeg);
 
-              const supFull = leg ? formatSupervisorFull(leg) : '';
+              const supFull = leg ? formatSupervisorFull(leg, 1) : '';
+              const sup2Full = leg2 ? formatSupervisorFull(leg2, 2) : '';
+              const hasAnyLeg = Boolean(leg || leg2);
+              const showDualSlots = hasAnyTurno2 && Boolean(item.entry) && hasAnyLeg;
               const titleParts = [
                 `${item.isYesterday ? 'Ontem' : item.isToday ? 'Hoje' : item.weekday} ${formatDateBr(item.iso)}`,
                 item.holidayName || '',
-                leg ? `${leg}${supFull ? ` — ${supFull}` : ''}` : 'Sem escala',
+                hasAnyLeg
+                  ? [
+                      leg2
+                        ? `${turno2Label}: ${leg2}${sup2Full ? ` — ${sup2Full}` : ''}`
+                        : '',
+                      leg
+                        ? `${hasAnyTurno2 ? `${turno1Label}: ` : ''}${leg}${supFull ? ` — ${supFull}` : ''}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : 'Sem escala',
               ].filter(Boolean);
 
               return (
@@ -472,7 +524,7 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                         : 'border-slate-100 bg-slate-50/40 text-slate-400'
                       : item.isYesterday
                       ? 'border-slate-200/80 bg-slate-100/70 text-slate-500'
-                      : hasGap
+                      : hasGap && !leg2
                       ? 'border-red-200 bg-red-50/60 text-red-800'
                       : item.isToday
                       ? 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
@@ -494,24 +546,51 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                   </span>
 
                   <span
-                    className={`text-sm sm:text-base font-bold font-mono leading-none my-auto ${
-                      hasGap
-                        ? 'text-red-500'
-                        : !item.entry
-                        ? 'text-slate-300'
-                        : ''
-                    }`}
+                    className={`${
+                      showDualSlots
+                        ? 'text-xs sm:text-base'
+                        : 'text-sm sm:text-base'
+                    } font-bold font-mono leading-none my-auto pb-1 whitespace-nowrap`}
                   >
-                    {leg || '—'}
+                    {showDualSlots ? (
+                      <>
+                        <span
+                          className={
+                            !leg2
+                              ? 'text-red-500'
+                              : item.isYesterday
+                              ? 'text-blue-700/75'
+                              : 'text-blue-700'
+                          }
+                        >
+                          {leg2 || '—'}
+                        </span>{' '}
+                        <span
+                          className={
+                            !leg
+                              ? 'text-red-500'
+                              : item.isYesterday
+                              ? 'text-emerald-700/75'
+                              : 'text-emerald-700'
+                          }
+                        >
+                          {leg || '—'}
+                        </span>
+                      </>
+                    ) : (
+                      <span
+                        className={
+                          hasGap
+                            ? 'text-red-500'
+                            : !item.entry
+                            ? 'text-slate-300'
+                            : ''
+                        }
+                      >
+                        {leg || '—'}
+                      </span>
+                    )}
                   </span>
-
-                  {leg2 ? (
-                    <span className="text-[9px] font-mono font-semibold text-teal-700 leading-none">
-                      +{leg2}
-                    </span>
-                  ) : (
-                    <span className="h-[9px]" aria-hidden="true" />
-                  )}
                 </div>
               );
             })}
@@ -637,13 +716,28 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                   const isSelected = selectedDayInfo.iso === cell.iso;
 
                   const supFull = cell.turno1
-                    ? formatSupervisorFull(cell.turno1)
+                    ? formatSupervisorFull(cell.turno1, 1)
                     : '';
+                  const sup2Full = cell.turno2
+                    ? formatSupervisorFull(cell.turno2, 2)
+                    : '';
+                  const hasAnyCellLeg = Boolean(cell.turno1 || cell.turno2);
+                  const showDualCellSlots =
+                    hasAnyTurno2 && cell.hasMonthSchedule && hasAnyCellLeg;
                   const cellTitle = [
                     `${cell.weekday}, ${formatDateBr(cell.iso)}`,
                     cell.holidayName || '',
-                    cell.turno1
-                      ? `${cell.turno1}${supFull ? ` — ${supFull}` : ''}`
+                    hasAnyCellLeg
+                      ? [
+                          cell.turno2
+                            ? `${turno2Label}: ${cell.turno2}${sup2Full ? ` — ${sup2Full}` : ''}`
+                            : '',
+                          cell.turno1
+                            ? `${hasAnyTurno2 ? `${turno1Label}: ` : ''}${cell.turno1}${supFull ? ` — ${supFull}` : ''}`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
                       : cell.hasMonthSchedule
                       ? 'Sem supervisor escalado'
                       : 'Escala não lançada',
@@ -665,7 +759,7 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                           ? cell.isToday
                             ? 'border-emerald-200 bg-emerald-50/70 text-slate-400 hover:border-emerald-300'
                             : 'border-slate-100 bg-slate-50/40 text-slate-400 hover:border-slate-200'
-                          : hasGap
+                          : hasGap && !cell.turno2
                           ? 'border-red-200 bg-red-50/60 text-red-800 hover:border-red-300'
                           : cell.isToday
                           ? 'border-emerald-200 bg-emerald-50/80 text-emerald-950 hover:bg-emerald-50'
@@ -691,24 +785,45 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
                       </span>
 
                       <span
-                        className={`text-sm sm:text-base font-bold font-mono leading-none my-auto ${
-                          hasGap
-                            ? 'text-red-500'
-                            : !cell.hasMonthSchedule
-                            ? 'text-slate-300'
-                            : ''
-                        }`}
+                        className={`${
+                          showDualCellSlots
+                            ? 'text-xs sm:text-base'
+                            : 'text-sm sm:text-base'
+                        } font-bold font-mono leading-none my-auto pb-1 whitespace-nowrap`}
                       >
-                        {cell.turno1 || '—'}
+                        {showDualCellSlots ? (
+                          <>
+                            <span
+                              className={
+                                !cell.turno2 ? 'text-red-500' : 'text-blue-700'
+                              }
+                            >
+                              {cell.turno2 || '—'}
+                            </span>{' '}
+                            <span
+                              className={
+                                !cell.turno1
+                                  ? 'text-red-500'
+                                  : 'text-emerald-700'
+                              }
+                            >
+                              {cell.turno1 || '—'}
+                            </span>
+                          </>
+                        ) : (
+                          <span
+                            className={
+                              hasGap
+                                ? 'text-red-500'
+                                : !cell.hasMonthSchedule
+                                ? 'text-slate-300'
+                                : ''
+                            }
+                          >
+                            {cell.turno1 || '—'}
+                          </span>
+                        )}
                       </span>
-
-                      {cell.turno2 ? (
-                        <span className="text-[9px] font-mono font-semibold text-teal-700 leading-none">
-                          +{cell.turno2}
-                        </span>
-                      ) : (
-                        <span className="h-[9px]" aria-hidden="true" />
-                      )}
                     </button>
                   );
                 })}
@@ -730,26 +845,52 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
               <span aria-hidden="true" className="text-slate-300">
                 ·
               </span>
-              {selectedDayInfo.entry?.turno1 ? (
+              {selectedDayInfo.entry?.turno1 || selectedDayInfo.entry?.turno2 ? (
                 <span>
-                  <strong className="font-mono text-slate-900">
-                    {selectedDayInfo.entry.turno1}
-                  </strong>
-                  {formatSupervisorFull(selectedDayInfo.entry.turno1) && (
-                    <span className="text-slate-600">
-                      {' '}
-                      — {formatSupervisorFull(selectedDayInfo.entry.turno1)}
+                  {selectedDayInfo.entry.turno2 && (
+                    <span className="text-blue-700 font-medium">
+                      <span className="text-[10px] font-semibold mr-1">
+                        {turno2Label}:
+                      </span>
+                      <strong className="font-mono">
+                        {selectedDayInfo.entry.turno2}
+                      </strong>
+                      {formatSupervisorFull(selectedDayInfo.entry.turno2, 2) ? (
+                        <span className="text-slate-600 font-normal">
+                          {' '}
+                          —{' '}
+                          {formatSupervisorFull(selectedDayInfo.entry.turno2, 2)}
+                        </span>
+                      ) : null}
                     </span>
                   )}
-                  {selectedDayInfo.entry.turno2 && (
-                    <span className="text-teal-700 font-medium">
-                      {' '}
-                      + {selectedDayInfo.entry.turno2}
-                      {formatSupervisorFull(selectedDayInfo.entry.turno2)
-                        ? ` (${formatSupervisorFull(
-                            selectedDayInfo.entry.turno2
-                          )})`
-                        : ''}
+                  {selectedDayInfo.entry.turno1 && (
+                    <span
+                      className={
+                        hasAnyTurno2 ? 'text-emerald-700 font-medium' : ''
+                      }
+                    >
+                      {selectedDayInfo.entry.turno2 ? (
+                        <span className="text-slate-400 font-normal"> · </span>
+                      ) : null}
+                      {hasAnyTurno2 && (
+                        <span className="text-[10px] font-semibold mr-1">
+                          {turno1Label}:
+                        </span>
+                      )}
+                      <strong
+                        className={`font-mono ${
+                          hasAnyTurno2 ? '' : 'text-slate-900'
+                        }`}
+                      >
+                        {selectedDayInfo.entry.turno1}
+                      </strong>
+                      {formatSupervisorFull(selectedDayInfo.entry.turno1, 1) && (
+                        <span className="text-slate-600 font-normal">
+                          {' '}
+                          — {formatSupervisorFull(selectedDayInfo.entry.turno1, 1)}
+                        </span>
+                      )}
                     </span>
                   )}
                 </span>
@@ -776,6 +917,12 @@ export const SupervisionCalendarCard: React.FC<SupervisionCalendarCardProps> = (
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>Arraste para o lado para navegar pelos meses</span>
             <div className="flex flex-wrap items-center gap-3 text-slate-500">
+              {hasAnyTurno2 && (
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                  <strong className="text-blue-700">{turno2Label}</strong>
+                  <strong className="text-emerald-700">{turno1Label}</strong>
+                </span>
+              )}
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-emerald-50 border-2 border-teal-600 inline-block" />
                 <span>Hoje</span>

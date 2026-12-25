@@ -21,12 +21,15 @@ import {
   CalendarRange,
   CalendarClock,
   Info,
+  Table2,
+  Bell,
 } from 'lucide-react';
 import type {
   AuditLogCategory,
   AuditLogEntry,
   GlobalSettings,
   MonthlySchedule,
+  NotificationPreferencesMap,
   PermutaRecord,
   PermutaType,
   RosterChangePatch,
@@ -39,8 +42,27 @@ import type {
   UnavailabilityRecord,
   UnavailabilitySituation,
   UserRoleInfo,
+  EfetivoRecord,
 } from '../types/escala';
-import { formatEfetivoLabel, normalizeEfetivo } from '../types/escala';
+import {
+  DEFAULT_EFETIVOS,
+  DEFAULT_EFETIVO_TURNO1_ID,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  formatEfetivoLabel,
+  normalizeEfetivo,
+} from '../types/escala';
+import {
+  buildScopeMemberSets,
+  filterHistoryByEfetivo,
+  filterPermutasByEfetivo,
+  filterRosterByEfetivo,
+  filterRosterChangesByEfetivo,
+  filterUnavailabilitiesByEfetivo,
+  mergeScopedScheduleIntoRaw,
+  projectScheduleForEfetivo,
+  resolveEfetivoSlots,
+  type EfetivoScopeValue,
+} from '../lib/efetivoScope';
 import {
   isAiStudioConsoleEnvironment,
   isBootstrapAdminEmail,
@@ -51,7 +73,6 @@ import {
   acknowledgePermuta,
   applyPermutaToMonthDays,
   archiveRosterMember,
-  backfillMissingEfetivoToIop,
   confirmUnavailabilitySituation,
   createPermuta,
   createRosterHistoryEntry,
@@ -67,7 +88,9 @@ import {
   fetchAdminsCollection,
   fetchAllMonths,
   fetchAuditLogs,
+  fetchEfetivos,
   fetchGlobalSettings,
+  fetchNotificationPreferences,
   fetchPermutas,
   fetchRosterChanges,
   fetchRosterHistory,
@@ -76,12 +99,12 @@ import {
   fetchService24hConfig,
   fetchTeamMembersRoles,
   fetchUnavailabilities,
-  getLastMissingEfetivoIds,
   pruneExpiredAuditLogs,
   recordAuditLog,
   resolveUserRole,
   saveGlobalSettings,
   saveMonthlySchedule,
+  saveNotificationPreferences,
   saveRosterMemberFull,
   saveRosterOrder,
   saveService24hConfig,
@@ -130,9 +153,13 @@ import { SupervisorHomeView } from './escala/SupervisorHomeView';
 import { AdminHomeView } from './escala/AdminHomeView';
 import { PreviewProjectionView } from './escala/PreviewProjectionView';
 import { AboutView } from './escala/AboutView';
+import { NotificationsView } from './escala/NotificationsView';
+
+import { MonthlyScheduleBoardView } from './escala/MonthlyScheduleBoardView';
 
 type SectionTab =
   | 'inicio'
+  | 'escala_geral'
   | 'escala'
   | 'quantitativo'
   | 'previa'
@@ -141,6 +168,7 @@ type SectionTab =
   | 'crtec_agenda'
   | 'imprimir'
   | 'dados'
+  | 'notificacoes'
   | 'sobre'
   | 'logs';
 
@@ -211,13 +239,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const [rosterHistory, setRosterHistory] = useState<RosterHistoryEntry[]>([]);
   const [service24hConfig, setService24hConfig] =
     useState<Service24hConfig>(DEFAULT_SERVICE_24H);
+  const [efetivos, setEfetivos] = useState<EfetivoRecord[]>(DEFAULT_EFETIVOS);
+  const [selectedEfetivoScope, setSelectedEfetivoScope] =
+    useState<EfetivoScopeValue>('all');
 
-  const [activeTab, setActiveTab] = useState<SectionTab>('escala');
+  const [activeTab, setActiveTab] = useState<SectionTab>('escala_geral');
   const hasSetInitialTabRef = useRef(false);
-  const rootTabRef = useRef<SectionTab>('escala');
+  const rootTabRef = useRef<SectionTab>('escala_geral');
   const historyDepthRef = useRef(0);
   const currentOverlayRef = useRef<WorkspaceOverlay>(null);
-  const activeTabRef = useRef<SectionTab>('escala');
+  const activeTabRef = useRef<SectionTab>('escala_geral');
   const selectedMonthKeyRef = useRef<string>('');
   const pendingMonthOnPopRef = useRef<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -227,6 +258,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [prunedLogsCount, setPrunedLogsCount] = useState(0);
+
+  const [notificationPrefs, setNotificationPrefs] =
+    useState<NotificationPreferencesMap>({ ...DEFAULT_NOTIFICATION_PREFERENCES });
+  const [notificationPrefsLoaded, setNotificationPrefsLoaded] = useState(false);
+  const [notificationPrefsLoading, setNotificationPrefsLoading] =
+    useState(false);
 
   const [newMonthModal, setNewMonthModal] = useState(false);
   const [newYear, setNewYear] = useState(2027);
@@ -423,8 +460,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   }, []);
 
   const loadWorkspaceData = useCallback(
-    async (options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean; retryAttempt?: number }) => {
       const silent = Boolean(options?.silent);
+      const retryAttempt = options?.retryAttempt ?? 0;
+      let scheduledAutoRetry = false;
       isRefreshingRef.current = true;
       if (!silent) {
         setIsLoadingBoot(true);
@@ -441,6 +480,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
       const [
         loadedSettings,
+        loadedEfetivos,
         loadedRoster,
         loadedMonths,
         loadedUnavailabilities,
@@ -450,6 +490,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         loadedRosterHistory,
       ] = await Promise.all([
         fetchGlobalSettings(),
+        fetchEfetivos(),
         fetchRosterPublic(),
         fetchAllMonths(),
         fetchUnavailabilities(resolved.isAdmin, user.uid),
@@ -458,6 +499,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         fetchRosterChanges().catch(() => [] as RosterChangeRecord[]),
         fetchRosterHistory().catch(() => [] as RosterHistoryEntry[]),
       ]);
+      setEfetivos(loadedEfetivos);
       setService24hConfig(loadedService24h);
       setPermutas(loadedPermutas);
       setRosterChanges(loadedRosterChanges);
@@ -499,16 +541,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           sup: m.sup !== undefined ? Boolean(m.sup) : true,
           fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
           admin: resolvedMemberAdmin,
-          efetivo: normalizeEfetivo(m.efetivo, 'iop'),
+          efetivo: normalizeEfetivo(m.efetivo, DEFAULT_EFETIVO_TURNO1_ID),
         };
       });
-
-      if (resolved.isSuperAdmin) {
-        const missingEfetivoIds = getLastMissingEfetivoIds();
-        if (missingEfetivoIds.length > 0) {
-          void backfillMissingEfetivoToIop(missingEfetivoIds);
-        }
-      }
 
       // Auto-sync scheduled temporal history entries whose effectiveDate <= today
       let effectiveRosterPublic = loadedRoster;
@@ -531,7 +566,6 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             excluso: resolvedToday.excluso,
             sup: resolvedToday.sup,
             fixo: resolvedToday.fixo,
-            ant: resolvedToday.ant,
             crtecCode: resolvedToday.crtecCode,
           };
           membersToSync.push(synced);
@@ -573,7 +607,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           effLeg && (matchedMember ? matchedMember.sup !== false : true)
         );
         const defaultRootTab: SectionTab =
-          pullsDuty || resolved.isAdmin ? 'inicio' : 'escala';
+          pullsDuty || resolved.isAdmin ? 'inicio' : 'escala_geral';
         rootTabRef.current = defaultRootTab;
 
         const rawRequestedTab = new URLSearchParams(window.location.search).get(
@@ -583,12 +617,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           rawRequestedTab === 'servico24h' ? 'dados' : rawRequestedTab;
         const allowedDeepLinks: SectionTab[] = [
           'inicio',
+          'escala_geral',
           'escala',
           'indisponibilidades',
           'permutas',
           'crtec_agenda',
           'imprimir',
           'dados',
+          'notificacoes',
           'sobre',
         ];
         if (
@@ -596,7 +632,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           allowedDeepLinks.includes(requestedTab as SectionTab) &&
           (requestedTab !== 'inicio' || defaultRootTab === 'inicio')
         ) {
-          initialTabForBoot = requestedTab as SectionTab;
+          if (!resolved.isAdmin && requestedTab === 'escala') {
+            initialTabForBoot = 'escala_geral';
+          } else if (!resolved.isAdmin && requestedTab === 'crtec_agenda') {
+            initialTabForBoot = defaultRootTab;
+          } else {
+            initialTabForBoot = requestedTab as SectionTab;
+          }
         } else {
           initialTabForBoot = defaultRootTab;
         }
@@ -771,19 +813,33 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       setLastLoadedAt(loadedNow);
       setAccessNow(loadedNow);
     } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar dados do Firestore.';
+      const isOfflineErr =
+        /client is offline|unavailable|network|failed to get document/i.test(
+          msg
+        );
+
+      if (!silent && isOfflineErr && retryAttempt < 1) {
+        scheduledAutoRetry = true;
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        await loadWorkspaceData({ silent: false, retryAttempt: retryAttempt + 1 });
+        return;
+      }
+
       if (silent) {
         console.warn('Falha na atualização automática em segundo plano:', err);
       } else {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Erro ao carregar dados do Firestore.';
         setBootError(msg);
       }
     } finally {
-      isRefreshingRef.current = false;
-      if (!silent) {
-        setIsLoadingBoot(false);
+      if (!scheduledAutoRetry) {
+        isRefreshingRef.current = false;
+        if (!silent) {
+          setIsLoadingBoot(false);
+        }
       }
     }
   }, [user.uid, user.email, user.displayName]);
@@ -791,6 +847,15 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   useEffect(() => {
     loadWorkspaceData();
   }, [loadWorkspaceData]);
+
+  useEffect(() => {
+    if (!bootError) return;
+    const handleOnline = () => {
+      void loadWorkspaceData();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [bootError, loadWorkspaceData]);
 
   useEffect(() => {
     const AUTO_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
@@ -938,7 +1003,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         sup: m.sup !== undefined ? Boolean(m.sup) : true,
         fixo: m.fixo !== undefined ? Boolean(m.fixo) : true,
         admin: resolvedMemberAdmin,
-        efetivo: normalizeEfetivo(m.efetivo, 'iop'),
+        efetivo: normalizeEfetivo(m.efetivo, DEFAULT_EFETIVO_TURNO1_ID),
       };
     });
     setRosterFull(builtRosterFull);
@@ -984,6 +1049,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     setUnlinkedDbAccounts(unlinked);
   }, [user.uid, user.email]);
 
+  const efetivoSlots = useMemo(() => resolveEfetivoSlots(efetivos), [efetivos]);
+
   const hydratedMonths = useMemo(
     () =>
       rosterHistory.length > 0
@@ -994,16 +1061,179 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     [months, rosterPublic, rosterHistory]
   );
 
+  const isAiStudioConsoleEnv =
+    isConsoleEnv ?? isAiStudioConsoleEnvironment();
+
+  const canSimulateUser = isAiStudioConsoleEnv && Boolean(roleInfo?.isSuperAdmin);
+
+  const simulatedMember = useMemo(() => {
+    if (!canSimulateUser || !simulatedMemberId) return null;
+    return rosterFull.find((m) => m.id === simulatedMemberId) || null;
+  }, [canSimulateUser, simulatedMemberId, rosterFull]);
+
+  const simulatedLabel = useMemo(() => {
+    if (!simulatedMember) return '';
+    return (
+      `${simulatedMember.grad} ${simulatedMember.nomeGuerra}`.trim() ||
+      simulatedMember.legenda ||
+      'Supervisor'
+    );
+  }, [simulatedMember]);
+
+  const realUserEmailLower = (user.email || '').trim().toLowerCase();
+  const realUserMemberMemo = useMemo(
+    () =>
+      rosterFull.find(
+        (m) => m.email.trim().toLowerCase() === realUserEmailLower
+      ) || null,
+    [rosterFull, realUserEmailLower]
+  );
+
+  const isRealMasterAccount = isBootstrapAdminEmail(user.email);
+  const effectiveViewerMember = simulatedMember || realUserMemberMemo;
+  const effectiveViewerEfetivo = normalizeEfetivo(
+    effectiveViewerMember?.efetivo
+  );
+  // Master (when not simulating) sees everything and can switch between Todos / IOP / COM.
+  // Users with an assigned efetivo (IOP or COM) are strictly locked to their efetivo.
+  const canSwitchEfetivoScope =
+    (isRealMasterAccount && !simulatedMember) || !effectiveViewerEfetivo;
+
+  const activeEfetivoScope: EfetivoScopeValue = canSwitchEfetivoScope
+    ? selectedEfetivoScope
+    : effectiveViewerEfetivo;
+
+  const activeTurnoSlot: 0 | 1 | 2 = useMemo(() => {
+    if (activeEfetivoScope === 'all' || !activeEfetivoScope) return 0;
+    const slot = efetivoSlots.slotByEfetivoId.get(activeEfetivoScope);
+    if (slot === 1 || slot === 2) return slot;
+    return activeEfetivoScope === efetivoSlots.turno2EfetivoId ? 2 : 1;
+  }, [activeEfetivoScope, efetivoSlots]);
+
+  const dualTeamMode = activeEfetivoScope === 'all' || activeTurnoSlot === 0;
+  const activeEfetivoSigla = useMemo(() => {
+    if (dualTeamMode) return '';
+    return formatEfetivoLabel(activeEfetivoScope, efetivos);
+  }, [dualTeamMode, activeEfetivoScope, efetivos]);
+
+  const scopeMemberSets = useMemo(
+    () => buildScopeMemberSets(rosterPublic, activeEfetivoScope),
+    [rosterPublic, activeEfetivoScope]
+  );
+
+  const scopedRosterPublic = useMemo(
+    () => filterRosterByEfetivo(rosterPublic, activeEfetivoScope),
+    [rosterPublic, activeEfetivoScope]
+  );
+
+  const scopedRosterFull = useMemo(
+    () => filterRosterByEfetivo(rosterFull, activeEfetivoScope),
+    [rosterFull, activeEfetivoScope]
+  );
+
+  const scopedRosterHistory = useMemo(
+    () =>
+      filterHistoryByEfetivo(
+        rosterHistory,
+        activeEfetivoScope,
+        scopeMemberSets.memberIds
+      ),
+    [rosterHistory, activeEfetivoScope, scopeMemberSets.memberIds]
+  );
+
+  const scopedRosterChanges = useMemo(
+    () =>
+      filterRosterChangesByEfetivo(
+        rosterChanges,
+        activeEfetivoScope,
+        scopeMemberSets.memberIds
+      ),
+    [rosterChanges, activeEfetivoScope, scopeMemberSets.memberIds]
+  );
+
+  const scopedUnavailabilities = useMemo(
+    () =>
+      filterUnavailabilitiesByEfetivo(
+        unavailabilities,
+        activeEfetivoScope,
+        activeTurnoSlot,
+        scopeMemberSets.memberIds,
+        scopeMemberSets.legendas
+      ),
+    [
+      unavailabilities,
+      activeEfetivoScope,
+      activeTurnoSlot,
+      scopeMemberSets.memberIds,
+      scopeMemberSets.legendas,
+    ]
+  );
+
+  const scopedPermutas = useMemo(
+    () =>
+      filterPermutasByEfetivo(
+        permutas,
+        activeEfetivoScope,
+        activeTurnoSlot,
+        scopeMemberSets.memberIds,
+        scopeMemberSets.legendas
+      ),
+    [
+      permutas,
+      activeEfetivoScope,
+      activeTurnoSlot,
+      scopeMemberSets.memberIds,
+      scopeMemberSets.legendas,
+    ]
+  );
+
+  const scopedHydratedMonths = useMemo(
+    () =>
+      hydratedMonths.map((m) =>
+        projectScheduleForEfetivo(
+          m,
+          activeEfetivoScope,
+          activeTurnoSlot,
+          scopeMemberSets.memberIds,
+          scopeMemberSets.legendas
+        )
+      ),
+    [
+      hydratedMonths,
+      activeEfetivoScope,
+      activeTurnoSlot,
+      scopeMemberSets.memberIds,
+      scopeMemberSets.legendas,
+    ]
+  );
+
   const currentSchedule = useMemo(
+    () =>
+      scopedHydratedMonths.find((m) => m.monthKey === selectedMonthKey) || null,
+    [scopedHydratedMonths, selectedMonthKey]
+  );
+
+  const currentRawSchedule = useMemo(
     () => hydratedMonths.find((m) => m.monthKey === selectedMonthKey) || null,
     [hydratedMonths, selectedMonthKey]
   );
 
+  const currentRawMonthRoster = useMemo(() => {
+    if (!currentRawSchedule) return rosterPublic;
+    return resolveRosterForMonthWithHistory(
+      currentRawSchedule.monthKey,
+      rosterPublic,
+      rosterHistory,
+      rosterChanges,
+      currentRawSchedule
+    ).roster;
+  }, [currentRawSchedule, rosterPublic, rosterHistory, rosterChanges]);
+
   const prevMonthSchedule = useMemo(() => {
     if (!currentSchedule) return null;
     const prevKey = getAdjacentMonthKey(currentSchedule.monthKey, -1);
-    return hydratedMonths.find((m) => m.monthKey === prevKey) || null;
-  }, [hydratedMonths, currentSchedule]);
+    return scopedHydratedMonths.find((m) => m.monthKey === prevKey) || null;
+  }, [scopedHydratedMonths, currentSchedule]);
 
   const enrichRosterWithPrivate = useCallback(
     (monthRoster: RosterMember[]): RosterFull[] => {
@@ -1029,7 +1259,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             m.admin !== undefined ? m.admin : Boolean(match?.admin),
           efetivo: normalizeEfetivo(
             m.efetivo !== undefined ? m.efetivo : match?.efetivo,
-            'iop'
+            DEFAULT_EFETIVO_TURNO1_ID
           ),
         };
       });
@@ -1038,48 +1268,39 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   );
 
   const currentMonthRoster = useMemo(() => {
-    if (!currentSchedule) return rosterPublic;
+    if (!currentSchedule) return scopedRosterPublic;
     return resolveRosterForMonthWithHistory(
       currentSchedule.monthKey,
-      rosterPublic,
-      rosterHistory,
-      rosterChanges,
+      scopedRosterPublic,
+      scopedRosterHistory,
+      scopedRosterChanges,
       currentSchedule
     ).roster;
-  }, [currentSchedule, rosterPublic, rosterHistory, rosterChanges]);
+  }, [
+    currentSchedule,
+    scopedRosterPublic,
+    scopedRosterHistory,
+    scopedRosterChanges,
+  ]);
 
   const currentMonthRosterFull = useMemo<RosterFull[]>(
     () => enrichRosterWithPrivate(currentMonthRoster),
     [currentMonthRoster, enrichRosterWithPrivate]
   );
 
+  const currentRawMonthRosterFull = useMemo<RosterFull[]>(
+    () => enrichRosterWithPrivate(currentRawMonthRoster),
+    [currentRawMonthRoster, enrichRosterWithPrivate]
+  );
+
   const dueRosterChanges = useMemo(() => {
     if (rosterHistory.length > 0) return [];
     const now = new Date();
     const todayKey = formatMonthKey(now.getFullYear(), now.getMonth() + 1);
-    return rosterChanges.filter(
+    return scopedRosterChanges.filter(
       (c) => !c.applied && c.effectiveMonth <= todayKey
     );
-  }, [rosterChanges, rosterHistory.length]);
-
-  const isAiStudioConsoleEnv =
-    isConsoleEnv ?? isAiStudioConsoleEnvironment();
-
-  const canSimulateUser = isAiStudioConsoleEnv && Boolean(roleInfo?.isSuperAdmin);
-
-  const simulatedMember = useMemo(() => {
-    if (!canSimulateUser || !simulatedMemberId) return null;
-    return rosterFull.find((m) => m.id === simulatedMemberId) || null;
-  }, [canSimulateUser, simulatedMemberId, rosterFull]);
-
-  const simulatedLabel = useMemo(() => {
-    if (!simulatedMember) return '';
-    return (
-      `${simulatedMember.grad} ${simulatedMember.nomeGuerra}`.trim() ||
-      simulatedMember.legenda ||
-      'Supervisor'
-    );
-  }, [simulatedMember]);
+  }, [scopedRosterChanges, rosterHistory.length]);
 
   const currentUserLabel = useMemo(() => {
     const emailLower = (user.email || '').trim().toLowerCase();
@@ -1103,11 +1324,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   const visibleMonths = useMemo(
     () =>
       effectiveViewIsAdmin
-        ? hydratedMonths
-        : hydratedMonths.filter(
+        ? scopedHydratedMonths
+        : scopedHydratedMonths.filter(
             (m) => getScheduleDisplayStatus(m).status !== 'open'
           ),
-    [hydratedMonths, effectiveViewIsAdmin]
+    [scopedHydratedMonths, effectiveViewIsAdmin]
   );
 
   // O seletor no topo oculta competências arquivadas (mantendo do mês anterior até a última)
@@ -1140,17 +1361,29 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       const tab = rawTab === 'servico24h' ? 'dados' : rawTab;
       const validTabs: SectionTab[] = [
         'inicio',
+        'escala_geral',
         'escala',
         'indisponibilidades',
         'permutas',
         'crtec_agenda',
         'imprimir',
         'dados',
+        'notificacoes',
         'sobre',
       ];
       if (!validTabs.includes(tab as SectionTab)) return;
+      if (!effectiveViewIsAdminRef.current) {
+        if (tab === 'escala') {
+          navigateToTab('escala_geral');
+          return;
+        }
+        if (tab === 'crtec_agenda') {
+          navigateToTab(rootTabRef.current);
+          return;
+        }
+      }
       if (tab === 'inicio' && rootTabRef.current !== 'inicio') {
-        navigateToTab('escala');
+        navigateToTab('escala_geral');
         return;
       }
       navigateToTab(tab as SectionTab);
@@ -1174,9 +1407,162 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     [user.uid, user.email, currentUserLabel, simulatedMember, simulatedLabel]
   );
 
+  useEffect(() => {
+    if (activeTab !== 'notificacoes' || notificationPrefsLoaded || !user.uid) {
+      return;
+    }
+    let cancelled = false;
+    setNotificationPrefsLoading(true);
+    void fetchNotificationPreferences(user.uid)
+      .then((prefs) => {
+        if (cancelled) return;
+        setNotificationPrefs(prefs);
+        setNotificationPrefsLoaded(true);
+      })
+      .finally(() => {
+        if (!cancelled) setNotificationPrefsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, notificationPrefsLoaded, user.uid]);
+
+  const handleUpdateNotificationPrefs = useCallback(
+    async (next: NotificationPreferencesMap, logMessage: string) => {
+      const prev = notificationPrefs;
+      setNotificationPrefs(next);
+      const resolvedLegenda = (
+        roleInfo?.legenda ||
+        realUserMemberMemo?.legenda ||
+        ''
+      )
+        .trim()
+        .toUpperCase();
+      try {
+        await saveNotificationPreferences({
+          uid: user.uid,
+          emailLower: user.email || '',
+          memberId: realUserMemberMemo?.id,
+          legenda: resolvedLegenda,
+          preferences: next,
+        });
+        await logChange('notificacoes', logMessage);
+      } catch (err) {
+        setNotificationPrefs(prev);
+        throw err;
+      }
+    },
+    [
+      notificationPrefs,
+      user.uid,
+      user.email,
+      roleInfo?.legenda,
+      realUserMemberMemo?.id,
+      realUserMemberMemo?.legenda,
+      logChange,
+    ]
+  );
+
   const formatBrDate = (iso: string) => {
     const p = iso.split('-');
     return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : iso;
+  };
+
+  const getTeamAdminNotificationTargets = (
+    efetivoId?: string,
+    excludeMemberId?: string
+  ): { targetMemberIds: string[]; targetLegendas: string[] } => {
+    const normEf = normalizeEfetivo(efetivoId);
+    const memberIds: string[] = [];
+    const legendas: string[] = [];
+    for (const m of rosterPublic) {
+      if (!isRosterMemberActive(m)) continue;
+      if (m.role !== 'admin' && !m.admin) continue;
+      if (excludeMemberId && m.id === excludeMemberId) continue;
+      if (normEf) {
+        const mEf = normalizeEfetivo(m.efetivo);
+        if (mEf && mEf !== normEf) continue;
+      }
+      memberIds.push(m.id);
+      const leg = (m.legenda || '').trim().toUpperCase();
+      if (leg) legendas.push(leg);
+    }
+    return {
+      targetMemberIds: Array.from(new Set(memberIds)),
+      targetLegendas: Array.from(new Set(legendas)),
+    };
+  };
+
+  const resolvePermutaPartyTargets = (
+    item: Pick<
+      PermutaRecord,
+      | 'efetivo'
+      | 'requesterLegenda'
+      | 'requesterMemberId'
+      | 'targetLegenda'
+      | 'targetMemberId'
+      | 'solicitanteLegenda'
+      | 'solicitanteEmail'
+    >,
+    excludeMemberId?: string,
+    excludeLegenda?: string
+  ): { targetMemberIds: string[]; targetLegendas: string[] } => {
+    const normEf = normalizeEfetivo(item.efetivo);
+    const memberIds = new Set<string>();
+    const legendas = new Set<string>();
+    const exclLeg = (excludeLegenda || '').trim().toUpperCase();
+
+    const addParty = (
+      rawLeg?: string,
+      rawMemberId?: string,
+      rawEmail?: string
+    ) => {
+      const leg = (rawLeg || '').trim().toUpperCase();
+      let member = rawMemberId
+        ? rosterPublic.find((m) => m.id === rawMemberId)
+        : undefined;
+      if (!member && rawEmail) {
+        const emailLow = rawEmail.trim().toLowerCase();
+        member = rosterFull.find(
+          (m) => (m.email || '').trim().toLowerCase() === emailLow
+        );
+      }
+      if (!member && leg) {
+        member =
+          (normEf
+            ? rosterPublic.find(
+                (m) =>
+                  isRosterMemberActive(m) &&
+                  normalizeEfetivo(m.efetivo) === normEf &&
+                  m.legenda.trim().toUpperCase() === leg
+              )
+            : undefined) ||
+          rosterPublic.find(
+            (m) =>
+              isRosterMemberActive(m) && m.legenda.trim().toUpperCase() === leg
+          );
+      }
+
+      if (member) {
+        if (excludeMemberId && member.id === excludeMemberId) return;
+        memberIds.add(member.id);
+        const mLeg = member.legenda.trim().toUpperCase();
+        if (mLeg) legendas.add(mLeg);
+      } else if (leg && leg !== exclLeg) {
+        legendas.add(leg);
+      }
+    };
+
+    addParty(item.requesterLegenda, item.requesterMemberId);
+    addParty(item.targetLegenda, item.targetMemberId);
+    if (item.solicitanteLegenda || item.solicitanteEmail) {
+      addParty(item.solicitanteLegenda, undefined, item.solicitanteEmail);
+    }
+
+    return {
+      targetMemberIds: Array.from(memberIds),
+      targetLegendas: Array.from(legendas),
+    };
   };
 
   const handleSeedInitial = async () => {
@@ -1197,22 +1583,40 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
   const handleSaveSchedule = async (
     updated: MonthlySchedule,
-    auditInfo?: { category: AuditLogCategory; message: string }
+    auditInfo?: { category: AuditLogCategory; message: string },
+    options?: { isRawUnscoped?: boolean }
   ) => {
     const prevMonth =
       hydratedMonths.find((m) => m.monthKey === updated.monthKey) || null;
+
+    const mergedRaw =
+      options?.isRawUnscoped || activeTurnoSlot === 0
+        ? updated
+        : mergeScopedScheduleIntoRaw({
+            rawSchedule: prevMonth,
+            editedScoped: updated,
+            turnoSlot: activeTurnoSlot,
+            scopedMemberIds: scopeMemberSets.memberIds,
+            scopedLegendas: scopeMemberSets.legendas,
+            scopedRoster: scopedRosterPublic,
+          });
+
     const monthFallbackRoster = resolveRosterForMonthWithHistory(
-      updated.monthKey,
+      mergedRaw.monthKey,
       rosterPublic,
       rosterHistory,
       rosterChanges,
-      updated
+      mergedRaw
     ).roster;
     const normalizedToSave = attachMemberIdsToSchedule(
-      updated,
+      mergedRaw,
       rosterPublic,
       rosterHistory,
-      monthFallbackRoster
+      monthFallbackRoster,
+      {
+        turno1EfetivoId: efetivoSlots.turno1EfetivoId,
+        turno2EfetivoId: efetivoSlots.turno2EfetivoId,
+      }
     );
     await saveMonthlySchedule(normalizedToSave);
     const savedLocal: MonthlySchedule = {
@@ -1246,8 +1650,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         targetLegendas: ['*'],
         title: 'Nova escala à vista.',
         body: `A escala de ${monthShortYy} acabou de entrar no forno. Logo teremos novidades.`,
-        url: '/?tab=escala',
-        tab: 'escala',
+        url: '/?tab=escala_geral',
+        tab: 'escala_geral',
         tag: `schedule-draft-${savedLocal.monthKey}`,
         createdByUid: user.uid,
       });
@@ -1261,68 +1665,116 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         targetLegendas: ['*'],
         title: 'Escala publicada.',
         body: `A escala de ${monthShortYy} acabou de ser publicada.`,
-        url: '/?tab=escala',
-        tab: 'escala',
+        url: '/?tab=escala_geral',
+        tab: 'escala_geral',
         tag: `schedule-published-${savedLocal.monthKey}`,
         createdByUid: user.uid,
       });
     }
 
-    // 3. Alteração manual em escala já publicada (avisa somente os supervisores afetados)
+    // 3. Alteração manual em escala já publicada (avisa somente os supervisores afetados, com precisão por memberId)
     if (
       prevMonth &&
       prevMonth.status === 'published' &&
       savedLocal.status === 'published'
     ) {
-      const prevDayMap = new Map<number, string>();
+      type SlotHolder = { leg: string; memberId?: string };
+      const prevT1Map = new Map<number, SlotHolder>();
+      const prevT2Map = new Map<number, SlotHolder>();
       for (const row of prevMonth.days || []) {
-        prevDayMap.set(row.day, (row.turno1 || '').trim().toUpperCase());
+        prevT1Map.set(row.day, {
+          leg: (row.turno1 || '').trim().toUpperCase(),
+          memberId: row.turno1MemberId,
+        });
+        prevT2Map.set(row.day, {
+          leg: (row.turno2 || '').trim().toUpperCase(),
+          memberId: row.turno2MemberId,
+        });
       }
-      const changesByLeg = new Map<
+      const changesByKey = new Map<
         string,
-        { added: string[]; removed: string[] }
+        { memberId?: string; leg: string; added: string[]; removed: string[] }
       >();
-      const ensureEntry = (leg: string) => {
-        let entry = changesByLeg.get(leg);
+      const resolveSlotMemberId = (
+        leg: string,
+        memberId: string | undefined,
+        slot: 1 | 2
+      ): string | undefined => {
+        if (memberId) return memberId;
+        if (!leg) return undefined;
+        const slotEf =
+          slot === 2
+            ? efetivoSlots.turno2EfetivoId
+            : efetivoSlots.turno1EfetivoId;
+        return (
+          rosterPublic.find(
+            (m) =>
+              isRosterMemberActive(m) &&
+              normalizeEfetivo(m.efetivo) === slotEf &&
+              m.legenda.trim().toUpperCase() === leg
+          )?.id ||
+          rosterPublic.find(
+            (m) =>
+              isRosterMemberActive(m) && m.legenda.trim().toUpperCase() === leg
+          )?.id
+        );
+      };
+      const ensureEntry = (
+        leg: string,
+        memberId: string | undefined,
+        slot: 1 | 2
+      ) => {
+        const resolvedId = resolveSlotMemberId(leg, memberId, slot);
+        const key = resolvedId || `${slot}|${leg}`;
+        let entry = changesByKey.get(key);
         if (!entry) {
-          entry = { added: [], removed: [] };
-          changesByLeg.set(leg, entry);
+          entry = { memberId: resolvedId, leg, added: [], removed: [] };
+          changesByKey.set(key, entry);
         }
         return entry;
       };
 
       const monthPad = String(savedLocal.month).padStart(2, '0');
       for (const row of savedLocal.days || []) {
-        const prevLeg = prevDayMap.get(row.day) || '';
-        const nextLeg = (row.turno1 || '').trim().toUpperCase();
-        if (prevLeg === nextLeg) continue;
         const ddMm = `${String(row.day).padStart(2, '0')}/${monthPad}`;
-        if (prevLeg) ensureEntry(prevLeg).removed.push(ddMm);
-        if (nextLeg) ensureEntry(nextLeg).added.push(ddMm);
+        const prev1 = prevT1Map.get(row.day) || { leg: '' };
+        const nextLeg1 = (row.turno1 || '').trim().toUpperCase();
+        if (prev1.leg !== nextLeg1 || prev1.memberId !== row.turno1MemberId) {
+          if (prev1.leg) ensureEntry(prev1.leg, prev1.memberId, 1).removed.push(ddMm);
+          if (nextLeg1) ensureEntry(nextLeg1, row.turno1MemberId, 1).added.push(ddMm);
+        }
+        const prev2 = prevT2Map.get(row.day) || { leg: '' };
+        const nextLeg2 = (row.turno2 || '').trim().toUpperCase();
+        if (prev2.leg !== nextLeg2 || prev2.memberId !== row.turno2MemberId) {
+          if (prev2.leg) ensureEntry(prev2.leg, prev2.memberId, 2).removed.push(ddMm);
+          if (nextLeg2) ensureEntry(nextLeg2, row.turno2MemberId, 2).added.push(ddMm);
+        }
       }
 
       const editStamp = Date.now();
-      for (const [leg, { added, removed }] of changesByLeg.entries()) {
+      for (const [key, entry] of changesByKey.entries()) {
         const parts: string[] = [];
-        if (added.length > 0) {
-          parts.push(`entrou em ${added.join(', ')}`);
+        if (entry.added.length > 0) {
+          parts.push(`entrou em ${entry.added.join(', ')}`);
         }
-        if (removed.length > 0) {
-          parts.push(`saiu de ${removed.join(', ')}`);
+        if (entry.removed.length > 0) {
+          parts.push(`saiu de ${entry.removed.join(', ')}`);
         }
         if (parts.length === 0) continue;
 
+        const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, '_');
         await enqueueNotification({
-          id: `schedule_edit_${savedLocal.monthKey}_${leg}_${editStamp}`,
+          id: `schedule_edit_${savedLocal.monthKey}_${safeKey}_${editStamp}`,
           type: 'schedule_published_edit',
-          targetLegendas: [leg],
+          targetLegendas: entry.leg ? [entry.leg] : [],
+          targetMemberIds: entry.memberId ? [entry.memberId] : undefined,
           title: 'Alteração na escala publicada',
           body: `A escala de ${monthShortYy} foi alterada: você ${parts.join(
             ' e '
           )}.`,
-          url: '/?tab=escala',
-          tab: 'escala',
-          tag: `schedule-edit-${savedLocal.monthKey}-${leg}`,
+          url: '/?tab=escala_geral',
+          tab: 'escala_geral',
+          tag: `schedule-edit-${savedLocal.monthKey}-${safeKey}`,
           createdByUid: user.uid,
         });
       }
@@ -1331,7 +1783,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     await logChange(
       auditInfo?.category || 'escala',
       auditInfo?.message ||
-        `Atualizou a escala de ${MONTH_NAMES_PT[savedLocal.month - 1]}/${savedLocal.year}.`
+        `Atualizou a escala de ${MONTH_NAMES_PT[savedLocal.month - 1]}/${savedLocal.year}${
+          activeEfetivoSigla ? ` (${activeEfetivoSigla})` : ''
+        }.`
     );
   };
 
@@ -1363,16 +1817,61 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       Math.round(service24hConfig.minRestShifts || 2)
     );
 
-    const initialQuotas = computeFixedDistributionQuotas({
+    const t1Roster = filterRosterByEfetivo(
+      effectiveRoster,
+      efetivoSlots.turno1EfetivoId
+    );
+    const t2Roster = filterRosterByEfetivo(
+      effectiveRoster,
+      efetivoSlots.turno2EfetivoId
+    );
+    const t1Sets = buildScopeMemberSets(
+      effectiveRoster,
+      efetivoSlots.turno1EfetivoId
+    );
+    const t2Sets = buildScopeMemberSets(
+      effectiveRoster,
+      efetivoSlots.turno2EfetivoId
+    );
+
+    const t1Quotas = computeFixedDistributionQuotas({
       year: newYear,
       month: newMonth,
       daysInMonth,
-      roster: effectiveRoster,
-      unavailabilities,
+      roster: t1Roster,
+      unavailabilities: filterUnavailabilitiesByEfetivo(
+        unavailabilities,
+        efetivoSlots.turno1EfetivoId,
+        1,
+        t1Sets.memberIds,
+        t1Sets.legendas
+      ),
       baseShifts: defaultBaseShifts,
       unavailPerShift: defaultUnavailPerShift,
       minRestShifts: defaultMinRest,
     });
+
+    const t2Quotas =
+      t2Roster.length > 0
+        ? computeFixedDistributionQuotas({
+            year: newYear,
+            month: newMonth,
+            daysInMonth,
+            roster: t2Roster,
+            unavailabilities: filterUnavailabilitiesByEfetivo(
+              unavailabilities,
+              efetivoSlots.turno2EfetivoId,
+              2,
+              t2Sets.memberIds,
+              t2Sets.legendas
+            ),
+            baseShifts: defaultBaseShifts,
+            unavailPerShift: defaultUnavailPerShift,
+            minRestShifts: defaultMinRest,
+          })
+        : [];
+
+    const initialQuotas = [...t1Quotas, ...t2Quotas];
 
     const created: MonthlySchedule = {
       monthKey: key,
@@ -1390,6 +1889,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       notes: '',
       baseShifts: defaultBaseShifts,
       unavailPerShift: defaultUnavailPerShift,
+      baseShiftsTurno2: defaultBaseShifts,
+      unavailPerShiftTurno2: defaultUnavailPerShift,
       updatedBy: user.email || '',
     };
 
@@ -1399,10 +1900,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       ? ` (efetivo congelado com ${resolvedMonth.appliedChanges.length} movimentação(ões) programada(s))`
       : ' (efetivo do mês congelado)';
 
-    await handleSaveSchedule(created, {
-      category: 'escala',
-      message: `Criou a escala mensal de ${MONTH_NAMES_PT[newMonth - 1]}/${newYear}${changesNote}.`,
-    });
+    await handleSaveSchedule(
+      created,
+      {
+        category: 'escala',
+        message: `Criou a escala mensal de ${MONTH_NAMES_PT[newMonth - 1]}/${newYear}${changesNote}.`,
+      },
+      { isRawUnscoped: true }
+    );
     navigateToTab('escala', created.monthKey);
   };
 
@@ -1488,25 +1993,32 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     createdByName: string;
   }) => {
     const upperLeg = payload.legenda.trim().toUpperCase();
+    const preferredEfetivo =
+      activeEfetivoScope !== 'all' ? activeEfetivoScope : undefined;
+    const searchRoster =
+      activeEfetivoScope !== 'all' ? scopedRosterPublic : rosterPublic;
     const resolvedIdAtDate =
       rosterHistory.length > 0
         ? findMemberIdByLegendaAtDate(
             upperLeg,
             payload.startDate,
             rosterPublic,
-            rosterHistory
+            rosterHistory,
+            undefined,
+            preferredEfetivo
           )
         : undefined;
     const matchedMember =
       (resolvedIdAtDate
-        ? rosterPublic.find((m) => m.id === resolvedIdAtDate)
+        ? searchRoster.find((m) => m.id === resolvedIdAtDate) ||
+          rosterPublic.find((m) => m.id === resolvedIdAtDate)
         : undefined) ||
-      rosterPublic.find(
+      searchRoster.find(
         (m) =>
           isRosterMemberActive(m) &&
           m.legenda.trim().toUpperCase() === upperLeg
       ) ||
-      rosterPublic.find(
+      searchRoster.find(
         (m) => !m.excluso && m.legenda.trim().toUpperCase() === upperLeg
       );
     const createdUnavailId = await createUnavailability({
@@ -1523,16 +2035,24 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const situationSuffix =
       payload.situation === 'previsto' ? ' — prevista' : '';
 
-    // Notificação somente no lançamento (não na confirmação):
-    // - Se lançada por admin/escalante -> avisa apenas o militar afetado (se for outra pessoa)
-    // - Se lançada por supervisor -> avisa os admins/escalantes
+    // Notificação de lançamento de indisponibilidade:
+    // - Se lançada por admin/escalante -> avisa o militar afetado (se for outra pessoa)
+    // - Se lançada por supervisor -> avisa os admins/escalantes do respectivo efetivo
+    const isSelfUnavail =
+      (matchedMember?.id &&
+        effectiveViewerMember?.id &&
+        matchedMember.id === effectiveViewerMember.id) ||
+      (!matchedMember?.id &&
+        upperLeg !== '' &&
+        upperLeg === effectiveUserLegenda);
     if (viewIsAdmin) {
-      if (upperLeg && upperLeg !== effectiveUserLegenda) {
-        const actorLabel = payload.createdByName || currentUserLabel || 'Escalante';
+      if (!isSelfUnavail && (matchedMember?.id || upperLeg)) {
+        const actorLabel = payload.createdByName || activeActorLabel || 'Escalante';
         await enqueueNotification({
           id: `unavail_new_${createdUnavailId}`,
           type: 'unavailability_created',
-          targetLegendas: [upperLeg],
+          targetLegendas: upperLeg ? [upperLeg] : [],
+          targetMemberIds: matchedMember?.id ? [matchedMember.id] : undefined,
           title: 'Indisponibilidade registrada',
           body: `${actorLabel} registrou uma indisponibilidade para você (${payload.reason}, ${periodText}${situationSuffix}).`,
           url: '/?tab=indisponibilidades',
@@ -1542,29 +2062,24 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         });
       }
     } else {
-      const adminLegendas = Array.from(
-        new Set(
-          rosterPublic
-            .filter(
-              (m) =>
-                isRosterMemberActive(m) &&
-                (m.role === 'admin' || Boolean(m.admin)) &&
-                (m.legenda || '').trim() !== ''
-            )
-            .map((m) => m.legenda.trim().toUpperCase())
-            .filter((leg) => leg !== upperLeg)
-        )
+      const adminTargets = getTeamAdminNotificationTargets(
+        matchedMember?.efetivo || effectiveViewerMember?.efetivo,
+        effectiveViewerMember?.id
       );
-      if (adminLegendas.length > 0) {
+      if (
+        adminTargets.targetMemberIds.length > 0 ||
+        adminTargets.targetLegendas.length > 0
+      ) {
         const memberDisplay = matchedMember
           ? `${matchedMember.grad} ${matchedMember.nomeGuerra}`.trim()
           : payload.createdByName || upperLeg;
         await enqueueNotification({
           id: `unavail_new_${createdUnavailId}`,
           type: 'unavailability_created',
-          targetLegendas: adminLegendas,
+          targetLegendas: adminTargets.targetLegendas,
+          targetMemberIds: adminTargets.targetMemberIds,
           title: 'Nova indisponibilidade lançada',
-          body: `${memberDisplay} (${upperLeg}) lançou indisponibilidade (${payload.reason}, ${periodText}${situationSuffix}).`,
+          body: `${memberDisplay} lançou indisponibilidade (${payload.reason}, ${periodText}${situationSuffix}).`,
           url: '/?tab=indisponibilidades',
           tab: 'indisponibilidades',
           tag: `unavail-new-${createdUnavailId}`,
@@ -1619,15 +2134,17 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const enforcedSituation: UnavailabilitySituation =
       prevItem?.situation === 'confirmado' ? 'confirmado' : payload.situation;
     const upperLeg = payload.legenda.trim().toUpperCase();
+    const searchRoster =
+      activeEfetivoScope !== 'all' ? scopedRosterPublic : rosterPublic;
     const matchedMember =
       prevItem && prevItem.legenda.trim().toUpperCase() === upperLeg && prevItem.memberId
         ? undefined
-        : rosterPublic.find(
+        : searchRoster.find(
             (m) =>
               isRosterMemberActive(m) &&
               m.legenda.trim().toUpperCase() === upperLeg
           ) ||
-          rosterPublic.find(
+          searchRoster.find(
             (m) => !m.excluso && m.legenda.trim().toUpperCase() === upperLeg
           );
     const resolvedMemberId =
@@ -1655,6 +2172,59 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           prevItem.situation === 'confirmado' ? 'Confirmado' : 'Previsto'
         })`
       : '';
+    const affectedMember = resolvedMemberId
+      ? rosterPublic.find((m) => m.id === resolvedMemberId)
+      : matchedMember;
+    const isSelfEdit =
+      (resolvedMemberId &&
+        effectiveViewerMember?.id &&
+        resolvedMemberId === effectiveViewerMember.id) ||
+      (!resolvedMemberId &&
+        upperLeg !== '' &&
+        upperLeg === effectiveUserLegenda);
+    const editNotifStamp = Date.now();
+    if (viewIsAdmin) {
+      if (!isSelfEdit && (resolvedMemberId || upperLeg)) {
+        await enqueueNotification({
+          id: `unavail_edit_${id}_${editNotifStamp}`,
+          type: 'unavailability_updated',
+          targetLegendas: upperLeg ? [upperLeg] : [],
+          targetMemberIds: resolvedMemberId ? [resolvedMemberId] : undefined,
+          title: 'Indisponibilidade atualizada',
+          body: `${activeActorLabel} alterou sua indisponibilidade para ${payload.reason} (${periodText} — ${situationText}).`,
+          url: '/?tab=indisponibilidades',
+          tab: 'indisponibilidades',
+          tag: `unavail-edit-${id}`,
+          createdByUid: user.uid,
+        });
+      }
+    } else {
+      const adminTargets = getTeamAdminNotificationTargets(
+        affectedMember?.efetivo || effectiveViewerMember?.efetivo,
+        effectiveViewerMember?.id
+      );
+      if (
+        adminTargets.targetMemberIds.length > 0 ||
+        adminTargets.targetLegendas.length > 0
+      ) {
+        const memberDisplay = affectedMember
+          ? `${affectedMember.grad} ${affectedMember.nomeGuerra}`.trim()
+          : activeActorLabel || upperLeg;
+        await enqueueNotification({
+          id: `unavail_edit_${id}_${editNotifStamp}`,
+          type: 'unavailability_updated',
+          targetLegendas: adminTargets.targetLegendas,
+          targetMemberIds: adminTargets.targetMemberIds,
+          title: 'Indisponibilidade alterada',
+          body: `${memberDisplay} atualizou sua indisponibilidade (${payload.reason}, ${periodText} — ${situationText}).`,
+          url: '/?tab=indisponibilidades',
+          tab: 'indisponibilidades',
+          tag: `unavail-edit-${id}`,
+          createdByUid: user.uid,
+        });
+      }
+    }
+
     await logChange(
       'indisponibilidade',
       `Editou indisponibilidade de ${payload.legenda} (${periodText}) — ${
@@ -1678,6 +2248,37 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         target.startDate === target.endDate
           ? formatBrDate(target.startDate)
           : `${formatBrDate(target.startDate)} a ${formatBrDate(target.endDate)}`;
+      const targetLeg = target.legenda.trim().toUpperCase();
+      const targetMember = target.memberId
+        ? rosterPublic.find((m) => m.id === target.memberId)
+        : rosterPublic.find(
+            (m) =>
+              isRosterMemberActive(m) &&
+              m.legenda.trim().toUpperCase() === targetLeg
+          );
+      const isSelfDelete =
+        (targetMember?.id &&
+          effectiveViewerMember?.id &&
+          targetMember.id === effectiveViewerMember.id) ||
+        (!targetMember?.id &&
+          targetLeg !== '' &&
+          targetLeg === effectiveUserLegenda);
+
+      if (!isSelfDelete && (targetMember?.id || targetLeg)) {
+        await enqueueNotification({
+          id: `unavail_del_${id}_${Date.now()}`,
+          type: 'unavailability_deleted',
+          targetLegendas: targetLeg ? [targetLeg] : [],
+          targetMemberIds: targetMember?.id ? [targetMember.id] : undefined,
+          title: 'Indisponibilidade removida',
+          body: `${activeActorLabel} excluiu sua indisponibilidade (${target.reason}, ${periodText}).`,
+          url: '/?tab=indisponibilidades',
+          tab: 'indisponibilidades',
+          tag: `unavail-del-${id}`,
+          createdByUid: user.uid,
+        });
+      }
+
       await logChange(
         'indisponibilidade',
         `Excluiu indisponibilidade de ${target.legenda} (${periodText} — ${target.reason}).`
@@ -1713,6 +2314,27 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       newEvent: ReturnType<typeof buildAgendaEvents>[number] | null;
     }> = [];
 
+    const permutaEfetivoId =
+      normalizeEfetivo(item.efetivo) ||
+      (item.requesterMemberId
+        ? normalizeEfetivo(
+            rosterPublic.find((m) => m.id === item.requesterMemberId)?.efetivo
+          )
+        : '') ||
+      (item.targetMemberId
+        ? normalizeEfetivo(
+            rosterPublic.find((m) => m.id === item.targetMemberId)?.efetivo
+          )
+        : '') ||
+      (activeEfetivoScope !== 'all' ? activeEfetivoScope : '');
+    const permutaSlot: 1 | 2 =
+      permutaEfetivoId === efetivoSlots.turno2EfetivoId ||
+      efetivoSlots.slotByEfetivoId.get(permutaEfetivoId) === 2
+        ? 2
+        : 1;
+    const permutaTeamLabel =
+      permutaSlot === 2 ? efetivoSlots.turno2Sigla : efetivoSlots.turno1Sigla;
+
     for (const target of affectedDates) {
       const monthObj = monthsSource.find((m) => m.monthKey === target.monthKey);
       if (!monthObj || monthObj.status !== 'published') continue;
@@ -1728,7 +2350,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       const monthEvents = buildAgendaEvents(
         monthObj,
         monthResolvedRoster,
-        settings
+        settings,
+        {
+          sourceMode: permutaSlot === 2 ? 'turno2' : 'turno1',
+          turno1Label: efetivoSlots.turno1Sigla,
+          turno2Label: efetivoSlots.turno2Sigla,
+          turno1EfetivoId: efetivoSlots.turno1EfetivoId,
+          turno2EfetivoId: efetivoSlots.turno2EfetivoId,
+        }
       );
       const dayEvent =
         monthEvents.find((ev) => ev.day === target.day) || null;
@@ -1746,7 +2375,10 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     }
 
     const runSyncWithToken = async (token: string) =>
-      syncSpecificDaysInGoogleCalendar(dayUpdates, settings, token);
+      syncSpecificDaysInGoogleCalendar(dayUpdates, settings, token, undefined, {
+        slot: permutaSlot,
+        teamLabel: permutaTeamLabel,
+      });
 
     try {
       let token = workspaceToken;
@@ -1778,6 +2410,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         calendarSyncStatus: 'pending',
         calendarSyncNote: errSummary,
       });
+      await logChange(
+        'agenda',
+        `Atualização do Google Calendar ficou pendente após permuta ${item.type} (${
+          item.requesterLegenda
+        } ${formatBrDate(item.fromDate)}${
+          item.type === 'casada'
+            ? ` ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)}`
+            : ` → ${item.targetLegenda}`
+        }): ${errSummary}.`
+      );
       const refreshed = await fetchPermutas().catch(() => permutas);
       setPermutas(refreshed);
       return `Escala atualizada, mas a atualização no Google Calendar ficou pendente (${errSummary}).`;
@@ -1817,9 +2459,19 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         calendarSyncStatus: 'pending',
         calendarSyncNote: note,
       });
+      await logChange(
+        'agenda',
+        `Falha ao atualizar Google Calendar após permuta ${item.type} (${
+          item.requesterLegenda
+        } ${formatBrDate(item.fromDate)}${
+          item.type === 'casada'
+            ? ` ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)}`
+            : ` → ${item.targetLegenda}`
+        }): ${note}.`
+      );
       const refreshed = await fetchPermutas().catch(() => permutas);
       setPermutas(refreshed);
-      return 'Escala atualizada! A atualização no Google Calendar ficou pendente — um escalante pode clicar em "Atualizar Agenda".';
+      return 'Escala atualizada! A atualização no Google Calendar ficou pendente — um administrador ou escalante pode clicar em "Atualizar Agenda".';
     }
   };
 
@@ -1837,6 +2489,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     toMonthKey: string;
     toDay: number;
     toDate: string;
+    efetivo?: string;
   }) => {
     if (params.type === 'casada' && params.fromMonthKey !== params.toMonthKey) {
       throw new Error('A troca casada só pode ser feita dentro do mesmo mês.');
@@ -1864,12 +2517,36 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const reqLeg = params.requesterLegenda.trim().toUpperCase();
     const tgtLeg = params.targetLegenda.trim().toUpperCase();
 
+    const preferredEfetivoId = normalizeEfetivo(
+      params.efetivo ||
+        (activeEfetivoScope !== 'all' ? activeEfetivoScope : '')
+    );
+    const preferredSlot: 0 | 1 | 2 = preferredEfetivoId
+      ? efetivoSlots.slotByEfetivoId.get(preferredEfetivoId) ||
+        (preferredEfetivoId === efetivoSlots.turno2EfetivoId ? 2 : 1)
+      : 0;
+
     const fromRowOriginal = fromMonth.days.find((d) => d.day === params.fromDay);
     if (!fromRowOriginal) {
       throw new Error('Dia de saída não encontrado na escala.');
     }
-    const fromInT1 = fromRowOriginal.turno1.trim().toUpperCase() === reqLeg;
-    const fromInT2 = fromRowOriginal.turno2.trim().toUpperCase() === reqLeg;
+    const rawFromT1 =
+      (params.requesterMemberId &&
+        fromRowOriginal.turno1MemberId === params.requesterMemberId) ||
+      fromRowOriginal.turno1.trim().toUpperCase() === reqLeg;
+    const rawFromT2 =
+      (params.requesterMemberId &&
+        fromRowOriginal.turno2MemberId === params.requesterMemberId) ||
+      fromRowOriginal.turno2.trim().toUpperCase() === reqLeg;
+    const fromInT1 =
+      preferredSlot === 2 ? false : preferredSlot === 1 ? rawFromT1 : rawFromT1;
+    const fromInT2 =
+      preferredSlot === 1
+        ? false
+        : preferredSlot === 2
+        ? rawFromT2
+        : !fromInT1 && rawFromT2;
+
     if (!fromInT1 && !fromInT2) {
       throw new Error(
         `${params.requesterName || reqLeg} não está mais escalado em ${formatBrDate(
@@ -1878,6 +2555,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       );
     }
 
+    const resolvedSlot: 1 | 2 = fromInT2 ? 2 : 1;
+    const slotEfetivoId =
+      resolvedSlot === 2
+        ? efetivoSlots.turno2EfetivoId
+        : efetivoSlots.turno1EfetivoId;
+
     let toInT1 = false;
     let toInT2 = false;
     if (params.type === 'casada' && toMonth) {
@@ -1885,8 +2568,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       if (!toRowOriginal) {
         throw new Error('Dia de destino não encontrado na escala.');
       }
-      toInT1 = toRowOriginal.turno1.trim().toUpperCase() === tgtLeg;
-      toInT2 = toRowOriginal.turno2.trim().toUpperCase() === tgtLeg;
+      toInT1 =
+        resolvedSlot === 1 &&
+        ((params.targetMemberId &&
+          toRowOriginal.turno1MemberId === params.targetMemberId) ||
+          toRowOriginal.turno1.trim().toUpperCase() === tgtLeg);
+      toInT2 =
+        resolvedSlot === 2 &&
+        ((params.targetMemberId &&
+          toRowOriginal.turno2MemberId === params.targetMemberId) ||
+          toRowOriginal.turno2.trim().toUpperCase() === tgtLeg);
       if (!toInT1 && !toInT2) {
         throw new Error(
           `${params.targetName || tgtLeg} não está mais escalado em ${formatBrDate(
@@ -1902,7 +2593,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         tgtLeg,
         params.fromDate,
         rosterPublic,
-        rosterHistory
+        rosterHistory,
+        undefined,
+        slotEfetivoId
       );
     const resolvedReqId =
       params.requesterMemberId ||
@@ -1911,7 +2604,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         reqLeg,
         params.toDate || params.fromDate,
         rosterPublic,
-        rosterHistory
+        rosterHistory,
+        undefined,
+        slotEfetivoId
       );
 
     // Build updated month days cleanly in memory before writing to Firestore
@@ -1980,73 +2675,104 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
   };
 
   const handleCreatePermuta = async (payload: {
-    mode: 'request' | 'execute';
     type: PermutaType;
     requesterLegenda: string;
+    requesterMemberId?: string;
     fromMonthKey: string;
     fromDay: number;
     fromDate: string;
     targetLegenda: string;
+    targetMemberId?: string;
     toMonthKey: string;
     toDay: number;
     toDate: string;
     reason: string;
+    efetivo?: string;
   }): Promise<string | null> => {
     if (payload.type === 'casada' && payload.fromMonthKey !== payload.toMonthKey) {
       throw new Error('A troca casada só pode ser feita dentro do mesmo mês.');
     }
 
-    const isAdminExec = Boolean(viewIsAdmin) && payload.mode === 'execute';
-    const reqLeg = isAdminExec
-      ? payload.requesterLegenda.trim().toUpperCase()
-      : (effectiveUserLegenda || payload.requesterLegenda).trim().toUpperCase();
+    const reqLeg = payload.requesterLegenda.trim().toUpperCase();
     const tgtLeg = payload.targetLegenda.trim().toUpperCase();
+    const preferredEfetivo = normalizeEfetivo(
+      payload.efetivo ||
+        (activeEfetivoScope !== 'all' ? activeEfetivoScope : '')
+    );
+    const searchRosterFull = preferredEfetivo
+      ? filterRosterByEfetivo(rosterFull, preferredEfetivo)
+      : activeEfetivoScope !== 'all'
+      ? scopedRosterFull
+      : rosterFull;
+
     const reqMemberIdAtDate =
-      rosterHistory.length > 0
+      payload.requesterMemberId ||
+      (rosterHistory.length > 0
         ? findMemberIdByLegendaAtDate(
             reqLeg,
             payload.fromDate,
             rosterPublic,
-            rosterHistory
+            rosterHistory,
+            undefined,
+            preferredEfetivo || undefined
           )
-        : undefined;
+        : undefined);
     const tgtMemberIdAtDate =
-      rosterHistory.length > 0
+      payload.targetMemberId ||
+      (rosterHistory.length > 0
         ? findMemberIdByLegendaAtDate(
             tgtLeg,
             payload.toDate || payload.fromDate,
             rosterPublic,
-            rosterHistory
+            rosterHistory,
+            undefined,
+            preferredEfetivo || undefined
           )
-        : undefined;
+        : undefined);
     const reqMember =
       (reqMemberIdAtDate
-        ? rosterFull.find((m) => m.id === reqMemberIdAtDate)
+        ? searchRosterFull.find((m) => m.id === reqMemberIdAtDate) ||
+          rosterFull.find((m) => m.id === reqMemberIdAtDate)
         : undefined) ||
-      rosterFull.find(
+      searchRosterFull.find(
         (m) =>
           isRosterMemberActive(m) &&
           m.legenda.trim().toUpperCase() === reqLeg
       ) ||
-      rosterFull.find((m) => m.legenda.trim().toUpperCase() === reqLeg);
+      searchRosterFull.find((m) => m.legenda.trim().toUpperCase() === reqLeg);
     const tgtMember =
       (tgtMemberIdAtDate
-        ? rosterFull.find((m) => m.id === tgtMemberIdAtDate)
+        ? searchRosterFull.find((m) => m.id === tgtMemberIdAtDate) ||
+          rosterFull.find((m) => m.id === tgtMemberIdAtDate)
         : undefined) ||
-      rosterFull.find(
+      searchRosterFull.find(
         (m) =>
           isRosterMemberActive(m) &&
           m.legenda.trim().toUpperCase() === tgtLeg
       ) ||
-      rosterFull.find((m) => m.legenda.trim().toUpperCase() === tgtLeg);
+      searchRosterFull.find((m) => m.legenda.trim().toUpperCase() === tgtLeg);
+
+    const resolvedPermutaEfetivo = normalizeEfetivo(
+      preferredEfetivo || reqMember?.efetivo || tgtMember?.efetivo
+    );
     const reqName = reqMember
       ? `${reqMember.grad} ${reqMember.nomeGuerra}`.trim()
-      : activeActorLabel;
-    const reqEmail = reqMember?.email || (isAdminExec ? '' : user.email || '');
+      : reqLeg;
+    const reqEmail = reqMember?.email || '';
     const tgtName = tgtMember
       ? `${tgtMember.grad} ${tgtMember.nomeGuerra}`.trim()
       : tgtLeg;
     const tgtEmail = tgtMember?.email || '';
+
+    const solicitanteName = activeActorLabel;
+    const solicitanteEmail = (
+      simulatedMember?.email ||
+      user.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const solicitanteLegenda = effectiveUserLegenda.trim().toUpperCase();
 
     const summary =
       payload.type === 'casada'
@@ -2057,132 +2783,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             payload.fromDate
           )}) → ${tgtName} (${tgtLeg})`;
 
-    // Admin/Escalante não solicita — executa imediatamente e alerta os envolvidos
-    if (isAdminExec) {
-      // 1. Valida e prepara o ajuste na tabela em memória antes de qualquer gravação
-      const prepared = prepareSwapOnMonths({
-        type: payload.type,
-        requesterLegenda: reqLeg,
-        requesterMemberId: reqMember?.id,
-        requesterName: reqName,
-        fromMonthKey: payload.fromMonthKey,
-        fromDay: payload.fromDay,
-        fromDate: payload.fromDate,
-        targetLegenda: tgtLeg,
-        targetMemberId: tgtMember?.id,
-        targetName: tgtName,
-        toMonthKey: payload.toMonthKey,
-        toDay: payload.toDay,
-        toDate: payload.toDate,
-      });
-
-      const initialAckLegs =
-        effectiveUserLegenda &&
-        (effectiveUserLegenda === reqLeg || effectiveUserLegenda === tgtLeg)
-          ? [effectiveUserLegenda]
-          : [];
-
-      // 2. Registra a permuta primeiro (evita alterar a tabela caso falhe permissão/gravação)
-      const createdId = await createPermuta({
-        type: payload.type,
-        requesterUid: user.uid,
-        requesterEmail: reqEmail,
-        requesterName: reqName,
-        requesterLegenda: reqLeg,
-        requesterMemberId: reqMember?.id,
-        fromMonthKey: payload.fromMonthKey,
-        fromDay: payload.fromDay,
-        fromDate: payload.fromDate,
-        targetLegenda: tgtLeg,
-        targetMemberId: tgtMember?.id,
-        targetName: tgtName,
-        targetEmail: tgtEmail,
-        toMonthKey: payload.toMonthKey,
-        toDay: payload.toDay,
-        toDate: payload.toDate,
-        reason: payload.reason,
-        status: 'approved',
-        respondedByUid: user.uid,
-        respondedByName: currentUserLabel,
-        respondedByRole: 'admin',
-        calendarSyncStatus: prepared.needsCalendarSync ? 'pending' : 'not_needed',
-        acknowledgedByLegendas: initialAckLegs,
-      });
-
-      // 3. Aplica o ajuste na tabela da escala
-      await commitSwapToMonths(prepared);
-
-      const execShortFrom = payload.fromDate.split('-').slice(1).reverse().join('/');
-      const execShortTo = payload.toDate
-        ? payload.toDate.split('-').slice(1).reverse().join('/')
-        : '';
-      const execSummary =
-        payload.type === 'casada' && execShortTo
-          ? `${reqName} (${execShortFrom}) ⇄ ${tgtName} (${execShortTo})`
-          : `${reqName} (${execShortFrom}) → ${tgtName}`;
-
-      await enqueueNotification({
-        id: `permuta_exec_${createdId}`,
-        type: 'permuta_executed',
-        targetLegendas: tgtLeg !== reqLeg ? [reqLeg, tgtLeg] : [reqLeg],
-        title: 'Permuta executada — Escala SATEC',
-        body: `${currentUserLabel} executou uma permuta ${payload.type} (${execSummary}). A escala já foi atualizada.`,
-        url: '/?tab=permutas',
-        tab: 'permutas',
-        tag: `permuta-exec-${createdId}`,
-        createdByUid: user.uid,
-      });
-
-      await logChange(
-        'permuta',
-        `Executou ${summary} [como Escalante/Admin] e aplicou a troca na escala${
-          payload.reason ? ` — ${payload.reason}` : ''
-        }.`
-      );
-
-      const refreshed = await fetchPermutas();
-      setPermutas(refreshed);
-
-      // 4. Só atualiza a agenda se a escala do mês já tiver sido publicada
-      if (prepared.needsCalendarSync) {
-        const createdRecord: PermutaRecord = {
-          id: createdId,
-          type: payload.type,
-          status: 'approved',
-          requesterUid: user.uid,
-          requesterEmail: reqEmail,
-          requesterName: reqName,
-          requesterLegenda: reqLeg,
-          fromMonthKey: payload.fromMonthKey,
-          fromDay: payload.fromDay,
-          fromDate: payload.fromDate,
-          targetLegenda: tgtLeg,
-          targetName: tgtName,
-          targetEmail: tgtEmail,
-          toMonthKey: payload.toMonthKey,
-          toDay: payload.toDay,
-          toDate: payload.toDate,
-          reason: payload.reason,
-          respondedByUid: user.uid,
-          respondedByName: currentUserLabel,
-          respondedByRole: 'admin',
-          responseNote: '',
-          calendarSyncStatus: 'pending',
-          calendarSyncNote: '',
-        };
-        return await syncPermutaDaysToCalendar(
-          createdRecord,
-          prepared.nextMonths,
-          'Permuta executada'
-        );
-      }
-
-      return 'Permuta executada e escala atualizada! Os envolvidos serão alertados.';
-    }
-
-    // Supervisor solicita -> vai para aceite do substituto
+    // Toda permuta é solicitada e vai para aprovação do respectivo admin e escalante
     const createdReqId = await createPermuta({
       type: payload.type,
+      solicitanteUid: user.uid,
+      solicitanteName,
+      solicitanteEmail,
+      solicitanteLegenda,
       requesterUid: user.uid,
       requesterEmail: reqEmail,
       requesterName: reqName,
@@ -2199,77 +2806,112 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       toDay: payload.toDay,
       toDate: payload.toDate,
       reason: payload.reason,
+      status: 'pending',
+      efetivo: resolvedPermutaEfetivo,
     });
 
     const swapDetail =
       payload.type === 'casada' && payload.toDate
-        ? `troca casada: sair do dia ${formatBrDate(
+        ? `troca casada: ${reqName} (${formatBrDate(
             payload.fromDate
-          )} e assumir o seu serviço de ${formatBrDate(payload.toDate)}`
-        : `troca simples: passar para você o serviço do dia ${formatBrDate(
+          )}) ⇄ ${tgtName} (${formatBrDate(payload.toDate)})`
+        : `troca simples: ${reqName} (${formatBrDate(
             payload.fromDate
-          )}`;
+          )}) → ${tgtName}`;
 
-    await enqueueNotification({
-      id: `permuta_req_${createdReqId}`,
-      type: 'permuta_request',
-      targetLegendas: [tgtLeg],
-      title: 'Solicitação de permuta — Escala SATEC',
-      body: `${reqName} solicitou ${swapDetail}. Abra o app para aceitar ou recusar.`,
-      url: '/?tab=inicio',
-      tab: 'inicio',
-      tag: `permuta-req-${createdReqId}`,
-      createdByUid: user.uid,
-    });
+    // Notifica admin e escalante do respectivo efetivo (incluindo admins sem legenda, via targetMemberIds)
+    const adminTargetsWithoutSelf = getTeamAdminNotificationTargets(
+      resolvedPermutaEfetivo,
+      effectiveViewerMember?.id
+    );
+    const adminTargetsAll =
+      adminTargetsWithoutSelf.targetMemberIds.length > 0 ||
+      adminTargetsWithoutSelf.targetLegendas.length > 0
+        ? adminTargetsWithoutSelf
+        : getTeamAdminNotificationTargets(resolvedPermutaEfetivo);
+
+    if (
+      adminTargetsAll.targetMemberIds.length > 0 ||
+      adminTargetsAll.targetLegendas.length > 0
+    ) {
+      await enqueueNotification({
+        id: `permuta_req_${createdReqId}`,
+        type: 'permuta_request',
+        targetLegendas: adminTargetsAll.targetLegendas,
+        targetMemberIds: adminTargetsAll.targetMemberIds,
+        title: 'Solicitação de permuta — Escala SATEC',
+        body: `${solicitanteName} solicitou ${swapDetail}. Abra a Home para aprovar ou recusar.`,
+        url: '/?tab=inicio',
+        tab: 'inicio',
+        tag: `permuta-req-${createdReqId}`,
+        createdByUid: user.uid,
+      });
+    }
 
     await logChange(
       'permuta',
-      `Solicitou ${summary}${payload.reason ? ` — ${payload.reason}` : ''}.`
+      `Solicitou ${summary} [Solicitante: ${solicitanteName}${
+        solicitanteLegenda ? ` (${solicitanteLegenda})` : ''
+      }]${payload.reason ? ` — ${payload.reason}` : ''}.`
     );
 
     const refreshed = await fetchPermutas();
     setPermutas(refreshed);
-    return 'Solicitação de permuta registrada! Ela já aparece na Home do substituto para aceite.';
+    return 'Solicitação de permuta enviada! Ela já aparece na Home do administrador e do escalante para aprovação.';
   };
 
   const handleAcceptPermuta = async (
     item: PermutaRecord
   ): Promise<string | null> => {
+    if (!viewIsAdmin) {
+      throw new Error(
+        'Apenas administradores ou escalantes podem aprovar permutas.'
+      );
+    }
     if (item.status !== 'pending') {
       throw new Error('Esta permuta não está mais pendente.');
     }
 
     const reqLeg = item.requesterLegenda.trim().toUpperCase();
     const tgtLeg = item.targetLegenda.trim().toUpperCase();
+    const solLeg = (item.solicitanteLegenda || '').trim().toUpperCase();
+    const solName = item.solicitanteName || item.requesterName || reqLeg;
 
     const prepared = prepareSwapOnMonths({
       type: item.type,
       requesterLegenda: reqLeg,
+      requesterMemberId: item.requesterMemberId,
       requesterName: item.requesterName,
       fromMonthKey: item.fromMonthKey,
       fromDay: item.fromDay,
       fromDate: item.fromDate,
       targetLegenda: tgtLeg,
+      targetMemberId: item.targetMemberId,
       targetName: item.targetName,
       toMonthKey: item.toMonthKey,
       toDay: item.toDay,
       toDate: item.toDate,
+      efetivo: item.efetivo,
     });
     const { nextMonths, needsCalendarSync } = prepared;
 
-    const isTargetUser =
-      effectiveUserLegenda !== '' && effectiveUserLegenda === tgtLeg;
-    const respondedByRole: 'target' | 'admin' = isTargetUser
-      ? 'target'
-      : 'admin';
+    const approverLeg = effectiveUserLegenda.trim().toUpperCase();
+    const involvedLegendas = Array.from(
+      new Set([reqLeg, tgtLeg, solLeg].filter(Boolean))
+    );
+    const initialAckLegs =
+      approverLeg && involvedLegendas.includes(approverLeg)
+        ? [approverLeg]
+        : [];
 
     await updatePermutaRecord(item.id, {
       status: 'approved',
       respondedByUid: user.uid,
       respondedByName: activeActorLabel,
-      respondedByRole,
+      respondedByRole: 'admin',
       calendarSyncStatus: needsCalendarSync ? 'pending' : 'not_needed',
       calendarSyncNote: '',
+      acknowledgedByLegendas: initialAckLegs,
     });
 
     await commitSwapToMonths(prepared);
@@ -2296,93 +2938,138 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             item.targetName || tgtLeg
           }`;
 
-    await enqueueNotification({
-      id: `permuta_res_${item.id}`,
-      type: 'permuta_response',
-      targetLegendas:
-        respondedByRole === 'admin' && tgtLeg !== reqLeg
-          ? [reqLeg, tgtLeg]
-          : [reqLeg],
-      title: 'Permuta aceita — Escala SATEC',
-      body: `${activeActorLabel} aceitou a permuta (${notifSummary}). A escala já foi atualizada.`,
-      url: '/?tab=permutas',
-      tab: 'permutas',
-      tag: `permuta-res-${item.id}`,
-      createdByUid: user.uid,
-    });
+    const approveTargetsExclSelf = resolvePermutaPartyTargets(
+      item,
+      effectiveViewerMember?.id,
+      approverLeg
+    );
+    const approveTargets =
+      approveTargetsExclSelf.targetMemberIds.length > 0 ||
+      approveTargetsExclSelf.targetLegendas.length > 0
+        ? approveTargetsExclSelf
+        : resolvePermutaPartyTargets(item);
+    if (
+      approveTargets.targetMemberIds.length > 0 ||
+      approveTargets.targetLegendas.length > 0
+    ) {
+      await enqueueNotification({
+        id: `permuta_res_${item.id}`,
+        type: 'permuta_response',
+        targetLegendas: approveTargets.targetLegendas,
+        targetMemberIds: approveTargets.targetMemberIds,
+        title: 'Permuta aprovada — Escala SATEC',
+        body: `${activeActorLabel} aprovou a permuta (${notifSummary}). A escala foi atualizada.`,
+        url: '/?tab=inicio',
+        tab: 'inicio',
+        tag: `permuta-res-${item.id}`,
+        createdByUid: user.uid,
+      });
+    }
 
     await logChange(
       'permuta',
-      `Aceitou ${swapDesc}${
-        respondedByRole === 'admin' ? ' [como Escalante/Admin]' : ''
-      } e aplicou a troca na escala.`
+      `Aprovou ${swapDesc} [Solicitante: ${solName}] e aplicou a troca na escala.`
     );
 
     const refreshed = await fetchPermutas();
     setPermutas(refreshed);
 
     if (needsCalendarSync) {
-      return await syncPermutaDaysToCalendar(item, nextMonths);
+      return await syncPermutaDaysToCalendar(
+        item,
+        nextMonths,
+        'Permuta aprovada'
+      );
     }
 
-    return 'Permuta aceita e escala atualizada com sucesso.';
+    return 'Permuta aprovada, escala atualizada e envolvidos notificados.';
   };
 
   const handleRejectPermuta = async (item: PermutaRecord) => {
+    if (!viewIsAdmin) {
+      throw new Error(
+        'Apenas administradores ou escalantes podem recusar permutas.'
+      );
+    }
+    if (item.status !== 'pending') {
+      throw new Error('Esta permuta não está mais pendente.');
+    }
+
+    const reqLeg = item.requesterLegenda.trim().toUpperCase();
     const tgtLeg = item.targetLegenda.trim().toUpperCase();
-    const isTargetUser =
-      effectiveUserLegenda !== '' && effectiveUserLegenda === tgtLeg;
-    const respondedByRole: 'target' | 'admin' = isTargetUser
-      ? 'target'
-      : 'admin';
+    const solLeg = (item.solicitanteLegenda || '').trim().toUpperCase();
+    const solName = item.solicitanteName || item.requesterName || reqLeg;
+
+    const rejectorLeg = effectiveUserLegenda.trim().toUpperCase();
+    const involvedLegendas = Array.from(
+      new Set([reqLeg, tgtLeg, solLeg].filter(Boolean))
+    );
+    const initialAckLegs =
+      rejectorLeg && involvedLegendas.includes(rejectorLeg)
+        ? [rejectorLeg]
+        : [];
 
     await updatePermutaRecord(item.id, {
       status: 'rejected',
       respondedByUid: user.uid,
       respondedByName: activeActorLabel,
-      respondedByRole,
+      respondedByRole: 'admin',
+      acknowledgedByLegendas: initialAckLegs,
     });
 
     const swapDesc =
       item.type === 'casada'
-        ? `permuta casada (${item.requesterLegenda} ${formatBrDate(
+        ? `permuta casada (${item.requesterName || reqLeg} ${formatBrDate(
             item.fromDate
-          )} ⇄ ${item.targetLegenda} ${formatBrDate(item.toDate)})`
-        : `permuta simples (${item.requesterLegenda} ${formatBrDate(
+          )} ⇄ ${item.targetName || tgtLeg} ${formatBrDate(item.toDate)})`
+        : `permuta simples (${item.requesterName || reqLeg} ${formatBrDate(
             item.fromDate
-          )} → ${item.targetLegenda})`;
+          )} → ${item.targetName || tgtLeg})`;
 
-    const rejReqLeg = item.requesterLegenda.trim().toUpperCase();
     const rejShortFrom = item.fromDate.split('-').slice(1).reverse().join('/');
     const rejShortTo = item.toDate
       ? item.toDate.split('-').slice(1).reverse().join('/')
       : '';
     const rejNotifSummary =
       item.type === 'casada' && rejShortTo
-        ? `${item.requesterName || rejReqLeg} (${rejShortFrom}) ⇄ ${
+        ? `${item.requesterName || reqLeg} (${rejShortFrom}) ⇄ ${
             item.targetName || tgtLeg
           } (${rejShortTo})`
-        : `${item.requesterName || rejReqLeg} (${rejShortFrom}) → ${
+        : `${item.requesterName || reqLeg} (${rejShortFrom}) → ${
             item.targetName || tgtLeg
           }`;
 
-    await enqueueNotification({
-      id: `permuta_res_${item.id}`,
-      type: 'permuta_response',
-      targetLegendas: [rejReqLeg],
-      title: 'Permuta recusada — Escala SATEC',
-      body: `${activeActorLabel} recusou a solicitação de permuta (${rejNotifSummary}).`,
-      url: '/?tab=permutas',
-      tab: 'permutas',
-      tag: `permuta-res-${item.id}`,
-      createdByUid: user.uid,
-    });
+    const rejectTargetsExclSelf = resolvePermutaPartyTargets(
+      item,
+      effectiveViewerMember?.id,
+      rejectorLeg
+    );
+    const rejectTargets =
+      rejectTargetsExclSelf.targetMemberIds.length > 0 ||
+      rejectTargetsExclSelf.targetLegendas.length > 0
+        ? rejectTargetsExclSelf
+        : resolvePermutaPartyTargets(item);
+    if (
+      rejectTargets.targetMemberIds.length > 0 ||
+      rejectTargets.targetLegendas.length > 0
+    ) {
+      await enqueueNotification({
+        id: `permuta_res_${item.id}`,
+        type: 'permuta_response',
+        targetLegendas: rejectTargets.targetLegendas,
+        targetMemberIds: rejectTargets.targetMemberIds,
+        title: 'Permuta recusada — Escala SATEC',
+        body: `${activeActorLabel} recusou a solicitação de permuta (${rejNotifSummary}).`,
+        url: '/?tab=inicio',
+        tab: 'inicio',
+        tag: `permuta-res-${item.id}`,
+        createdByUid: user.uid,
+      });
+    }
 
     await logChange(
       'permuta',
-      `Recusou ${swapDesc}${
-        respondedByRole === 'admin' ? ' [como Escalante/Admin]' : ''
-      }.`
+      `Recusou ${swapDesc} [Solicitante: ${solName}].`
     );
 
     const refreshed = await fetchPermutas();
@@ -2403,22 +3090,32 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         : `permuta simples (${item.requesterLegenda} ${formatBrDate(
             item.fromDate
           )} → ${item.targetLegenda})`;
-    await logChange('permuta', `Registrou ciência da ${swapDesc}.`);
+    const statusText = item.status === 'rejected' ? 'recusada' : 'aprovada';
+    await logChange(
+      'permuta',
+      `Registrou ciência da ${swapDesc} (${statusText}).`
+    );
     const refreshed = await fetchPermutas();
     setPermutas(refreshed);
   };
 
   const handleCancelPermuta = async (item: PermutaRecord) => {
-    const isRequester =
-      (!simulatedMember && item.requesterUid === user.uid) ||
+    const isSolicitante =
+      (!simulatedMember &&
+        (item.solicitanteUid === user.uid || item.requesterUid === user.uid)) ||
       (effectiveUserLegenda !== '' &&
-        effectiveUserLegenda === item.requesterLegenda.trim().toUpperCase());
+        effectiveUserLegenda ===
+          (item.solicitanteLegenda || item.requesterLegenda)
+            .trim()
+            .toUpperCase());
+    const solName =
+      item.solicitanteName || item.requesterName || item.requesterLegenda;
 
     await updatePermutaRecord(item.id, {
       status: 'cancelled',
       respondedByUid: user.uid,
       respondedByName: activeActorLabel,
-      respondedByRole: isRequester ? '' : 'admin',
+      respondedByRole: isSolicitante ? '' : 'admin',
     });
 
     const swapDesc =
@@ -2430,7 +3127,48 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             item.fromDate
           )} → ${item.targetLegenda})`;
 
-    await logChange('permuta', `Cancelou ${swapDesc}.`);
+    const cancelShortFrom = item.fromDate.split('-').slice(1).reverse().join('/');
+    const cancelShortTo = item.toDate
+      ? item.toDate.split('-').slice(1).reverse().join('/')
+      : '';
+    const cancelSummary =
+      item.type === 'casada' && cancelShortTo
+        ? `${item.requesterName || item.requesterLegenda} (${cancelShortFrom}) ⇄ ${
+            item.targetName || item.targetLegenda
+          } (${cancelShortTo})`
+        : `${item.requesterName || item.requesterLegenda} (${cancelShortFrom}) → ${
+            item.targetName || item.targetLegenda
+          }`;
+
+    const cancelTargets = isSolicitante
+      ? getTeamAdminNotificationTargets(item.efetivo, effectiveViewerMember?.id)
+      : resolvePermutaPartyTargets(
+          item,
+          effectiveViewerMember?.id,
+          effectiveUserLegenda
+        );
+    if (
+      cancelTargets.targetMemberIds.length > 0 ||
+      cancelTargets.targetLegendas.length > 0
+    ) {
+      await enqueueNotification({
+        id: `permuta_cancel_${item.id}`,
+        type: isSolicitante ? 'permuta_request_cancelled' : 'permuta_cancelled',
+        targetLegendas: cancelTargets.targetLegendas,
+        targetMemberIds: cancelTargets.targetMemberIds,
+        title: 'Solicitação de permuta cancelada',
+        body: `${activeActorLabel} cancelou a solicitação de permuta (${cancelSummary}).`,
+        url: '/?tab=permutas',
+        tab: 'permutas',
+        tag: `permuta-cancel-${item.id}`,
+        createdByUid: user.uid,
+      });
+    }
+
+    await logChange(
+      'permuta',
+      `Cancelou solicitação de ${swapDesc} [Solicitante: ${solName}].`
+    );
 
     const refreshed = await fetchPermutas();
     setPermutas(refreshed);
@@ -2468,13 +3206,33 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     const reqLeg = item.requesterLegenda.trim().toUpperCase();
     const tgtLeg = item.targetLegenda.trim().toUpperCase();
 
+    const preferredUndoEfetivo = normalizeEfetivo(item.efetivo);
+    const preferredUndoSlot: 0 | 1 | 2 = preferredUndoEfetivo
+      ? efetivoSlots.slotByEfetivoId.get(preferredUndoEfetivo) ||
+        (preferredUndoEfetivo === efetivoSlots.turno2EfetivoId ? 2 : 1)
+      : 0;
+
     // Na escala atual (pós-permuta), tgtLeg está em fromDay; na casada, reqLeg está em toDay
     const fromRowOriginal = fromMonth.days.find((d) => d.day === item.fromDay);
     if (!fromRowOriginal) {
       throw new Error('Dia de saída não encontrado na escala.');
     }
-    const tgtInFromT1 = fromRowOriginal.turno1.trim().toUpperCase() === tgtLeg;
-    const tgtInFromT2 = fromRowOriginal.turno2.trim().toUpperCase() === tgtLeg;
+    const rawTgtT1 =
+      (item.targetMemberId &&
+        fromRowOriginal.turno1MemberId === item.targetMemberId) ||
+      fromRowOriginal.turno1.trim().toUpperCase() === tgtLeg;
+    const rawTgtT2 =
+      (item.targetMemberId &&
+        fromRowOriginal.turno2MemberId === item.targetMemberId) ||
+      fromRowOriginal.turno2.trim().toUpperCase() === tgtLeg;
+    const tgtInFromT1 =
+      preferredUndoSlot === 2 ? false : rawTgtT1;
+    const tgtInFromT2 =
+      preferredUndoSlot === 1
+        ? false
+        : preferredUndoSlot === 2
+        ? rawTgtT2
+        : !tgtInFromT1 && rawTgtT2;
     if (!tgtInFromT1 && !tgtInFromT2) {
       throw new Error(
         `Não foi possível desfazer automaticamente: ${
@@ -2483,6 +3241,12 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       );
     }
 
+    const undoSlot: 1 | 2 = tgtInFromT2 ? 2 : 1;
+    const undoEfetivoId =
+      undoSlot === 2
+        ? efetivoSlots.turno2EfetivoId
+        : efetivoSlots.turno1EfetivoId;
+
     let reqInToT1 = false;
     let reqInToT2 = false;
     if (item.type === 'casada' && toMonth) {
@@ -2490,8 +3254,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       if (!toRowOriginal) {
         throw new Error('Dia de destino não encontrado na escala.');
       }
-      reqInToT1 = toRowOriginal.turno1.trim().toUpperCase() === reqLeg;
-      reqInToT2 = toRowOriginal.turno2.trim().toUpperCase() === reqLeg;
+      reqInToT1 =
+        undoSlot === 1 &&
+        ((item.requesterMemberId &&
+          toRowOriginal.turno1MemberId === item.requesterMemberId) ||
+          toRowOriginal.turno1.trim().toUpperCase() === reqLeg);
+      reqInToT2 =
+        undoSlot === 2 &&
+        ((item.requesterMemberId &&
+          toRowOriginal.turno2MemberId === item.requesterMemberId) ||
+          toRowOriginal.turno2.trim().toUpperCase() === reqLeg);
       if (!reqInToT1 && !reqInToT2) {
         throw new Error(
           `Não foi possível desfazer automaticamente: ${
@@ -2507,7 +3279,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         reqLeg,
         item.fromDate,
         rosterPublic,
-        rosterHistory
+        rosterHistory,
+        undefined,
+        undoEfetivoId
       );
     const restoredTgtId =
       item.targetMemberId ||
@@ -2516,7 +3290,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         tgtLeg,
         item.toDate || item.fromDate,
         rosterPublic,
-        rosterHistory
+        rosterHistory,
+        undefined,
+        undoEfetivoId
       );
 
     const updatedMonthsMap = new Map<string, MonthlySchedule>();
@@ -2583,6 +3359,46 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             item.fromDate
           )} → ${item.targetName || tgtLeg} [${tgtLeg}])`;
 
+    const undoShortFrom = item.fromDate.split('-').slice(1).reverse().join('/');
+    const undoShortTo = item.toDate
+      ? item.toDate.split('-').slice(1).reverse().join('/')
+      : '';
+    const undoNotifSummary =
+      item.type === 'casada' && undoShortTo
+        ? `${item.requesterName || reqLeg} (${undoShortFrom}) ⇄ ${
+            item.targetName || tgtLeg
+          } (${undoShortTo})`
+        : `${item.requesterName || reqLeg} (${undoShortFrom}) → ${
+            item.targetName || tgtLeg
+          }`;
+    const undoTargetsExclSelf = resolvePermutaPartyTargets(
+      item,
+      effectiveViewerMember?.id,
+      effectiveUserLegenda
+    );
+    const undoTargets =
+      undoTargetsExclSelf.targetMemberIds.length > 0 ||
+      undoTargetsExclSelf.targetLegendas.length > 0
+        ? undoTargetsExclSelf
+        : resolvePermutaPartyTargets(item);
+    if (
+      undoTargets.targetMemberIds.length > 0 ||
+      undoTargets.targetLegendas.length > 0
+    ) {
+      await enqueueNotification({
+        id: `permuta_undo_${item.id}_${Date.now()}`,
+        type: 'permuta_undone',
+        targetLegendas: undoTargets.targetLegendas,
+        targetMemberIds: undoTargets.targetMemberIds,
+        title: 'Permuta desfeita — Escala SATEC',
+        body: `${activeActorLabel} desfez a permuta (${undoNotifSummary}) e restaurou a escala original.`,
+        url: '/?tab=escala_geral',
+        tab: 'escala_geral',
+        tag: `permuta-undo-${item.id}`,
+        createdByUid: user.uid,
+      });
+    }
+
     // 3. Registra tudo no log de auditoria
     await logChange(
       'permuta',
@@ -2620,6 +3436,27 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         newEvent: ReturnType<typeof buildAgendaEvents>[number] | null;
       }> = [];
 
+      const undoEfetivoId =
+        normalizeEfetivo(item.efetivo) ||
+        (item.requesterMemberId
+          ? normalizeEfetivo(
+              rosterPublic.find((m) => m.id === item.requesterMemberId)?.efetivo
+            )
+          : '') ||
+        (item.targetMemberId
+          ? normalizeEfetivo(
+              rosterPublic.find((m) => m.id === item.targetMemberId)?.efetivo
+            )
+          : '') ||
+        (activeEfetivoScope !== 'all' ? activeEfetivoScope : '');
+      const undoSlot: 1 | 2 =
+        undoEfetivoId === efetivoSlots.turno2EfetivoId ||
+        efetivoSlots.slotByEfetivoId.get(undoEfetivoId) === 2
+          ? 2
+          : 1;
+      const undoTeamLabel =
+        undoSlot === 2 ? efetivoSlots.turno2Sigla : efetivoSlots.turno1Sigla;
+
       for (const target of affectedDates) {
         const monthObj = nextMonths.find((m) => m.monthKey === target.monthKey);
         if (!monthObj || monthObj.status !== 'published') continue;
@@ -2635,7 +3472,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
         const monthEvents = buildAgendaEvents(
           monthObj,
           monthResolvedRoster,
-          settings
+          settings,
+          {
+            sourceMode: undoSlot === 2 ? 'turno2' : 'turno1',
+            turno1Label: efetivoSlots.turno1Sigla,
+            turno2Label: efetivoSlots.turno2Sigla,
+            turno1EfetivoId: efetivoSlots.turno1EfetivoId,
+            turno2EfetivoId: efetivoSlots.turno2EfetivoId,
+          }
         );
         const dayEvent =
           monthEvents.find((ev) => ev.day === target.day) || null;
@@ -2651,7 +3495,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           let result = await syncSpecificDaysInGoogleCalendar(
             dayUpdates,
             settings,
-            token
+            token,
+            undefined,
+            { slot: undoSlot, teamLabel: undoTeamLabel }
           );
           if (result.errors.length === 0) {
             await logChange(
@@ -2671,7 +3517,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               const retryResult = await syncSpecificDaysInGoogleCalendar(
                 dayUpdates,
                 settings,
-                freshToken
+                freshToken,
+                undefined,
+                { slot: undoSlot, teamLabel: undoTeamLabel }
               );
               if (retryResult.errors.length === 0) {
                 await logChange(
@@ -2719,7 +3567,6 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       excluso: resolvedToday.excluso,
       sup: resolvedToday.sup,
       fixo: resolvedToday.fixo,
-      ant: resolvedToday.ant,
       crtecCode: resolvedToday.crtecCode,
     });
   };
@@ -2799,14 +3646,25 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     } catch {
       // keep raw message
     }
+    const isOfflineBootError = /client is offline|unavailable/i.test(
+      readableError
+    );
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="max-w-md w-full rounded-xl border border-red-200 bg-white p-6 space-y-4">
           <div className="flex items-center gap-2.5 text-red-700 font-semibold text-base">
             <ShieldAlert className="w-5 h-5 shrink-0" />
-            <span>Erro ao acessar banco de dados</span>
+            <span>
+              {isOfflineBootError
+                ? 'Sem conexão com o servidor'
+                : 'Erro ao acessar banco de dados'}
+            </span>
           </div>
-          <p className="text-sm text-slate-600 break-words">{readableError}</p>
+          <p className="text-sm text-slate-600 break-words">
+            {isOfflineBootError
+              ? 'Não foi possível conectar ao Firebase Firestore dentro do tempo limite. Verifique sua conexão de internet ou proxy da rede e clique em tentar novamente.'
+              : readableError}
+          </p>
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -2942,17 +3800,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
   const hasHomeTab = isDutySupervisor || viewIsAdmin;
 
-  const pendingPermutasBadgeCount = permutas.filter((p) => {
+  const pendingPermutasBadgeCount = scopedPermutas.filter((p) => {
     if (p.status === 'pending') {
-      if (viewIsAdmin) return true;
-      return effectiveUserLegenda !== '' && p.targetLegenda === effectiveUserLegenda;
+      return Boolean(viewIsAdmin);
     }
     if (
-      p.status === 'approved' &&
-      p.respondedByRole === 'admin' &&
+      (p.status === 'approved' || p.status === 'rejected') &&
       effectiveUserLegenda !== '' &&
       (p.requesterLegenda === effectiveUserLegenda ||
-        p.targetLegenda === effectiveUserLegenda) &&
+        p.targetLegenda === effectiveUserLegenda ||
+        p.solicitanteLegenda === effectiveUserLegenda) &&
       !(p.acknowledgedByLegendas || []).includes(effectiveUserLegenda)
     ) {
       return true;
@@ -2960,7 +3817,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     if (
       p.status === 'approved' &&
       (p.calendarSyncStatus === 'pending' || p.calendarSyncStatus === 'failed') &&
-      (viewIsAdmin || p.respondedByUid === viewUserUid)
+      Boolean(viewIsAdmin)
     ) {
       return true;
     }
@@ -2983,6 +3840,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       homeOnly: true,
     },
     {
+      id: 'escala_geral',
+      label: 'Escala',
+      icon: <Table2 className="w-4 h-4 shrink-0" />,
+    },
+    {
       id: 'quantitativo',
       label: 'Quantitativo',
       icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
@@ -2990,8 +3852,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
     },
     {
       id: 'escala',
-      label: 'Escala Mensal',
+      label: 'Escalar',
       icon: <CalendarDays className="w-4 h-4 shrink-0" />,
+      adminOnly: true,
     },
     {
       id: 'indisponibilidades',
@@ -3008,6 +3871,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: 'crtec_agenda',
       label: 'Publicar',
       icon: <Share2 className="w-4 h-4 shrink-0" />,
+      adminOnly: true,
     },
     {
       id: 'imprimir',
@@ -3024,6 +3888,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
       id: 'dados',
       label: 'Configurações',
       icon: <Settings className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'notificacoes',
+      label: 'Notificações',
+      icon: <Bell className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'sobre',
@@ -3060,6 +3929,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               : effectiveUserLegenda
               ? `Supervisor (${effectiveUserLegenda})`
               : 'Supervisor'}
+            {activeEfetivoSigla ? ` · ${activeEfetivoSigla}` : ''}
           </span>
         </div>
         <button
@@ -3202,6 +4072,45 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {canSwitchEfetivoScope &&
+              efetivoSlots.switchableEfetivos.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="Filtrar visualização por efetivo"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEfetivoScope('all')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      activeEfetivoScope === 'all'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Todos
+                  </button>
+                  {efetivoSlots.switchableEfetivos.map((ef) => {
+                    const isSelected = activeEfetivoScope === ef.id;
+                    return (
+                      <button
+                        key={ef.id}
+                        type="button"
+                        onClick={() => setSelectedEfetivoScope(ef.id)}
+                        title={ef.nome || ef.sigla}
+                        className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          isSelected
+                            ? 'bg-teal-700 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {ef.sigla}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
             {canSimulateUser && (
               <div className="flex items-center gap-1.5">
                 <Eye
@@ -3221,10 +4130,14 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                       if (
                         !targetIsAdmin &&
                         (activeTab === 'quantitativo' ||
+                          activeTab === 'escala' ||
+                          activeTab === 'crtec_agenda' ||
                           activeTab === 'previa' ||
                           activeTab === 'logs')
                       ) {
-                        navigateToTab('inicio');
+                        navigateToTab(
+                          activeTab === 'escala' ? 'escala_geral' : 'inicio'
+                        );
                       }
                     }
                   }}
@@ -3243,6 +4156,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                       <option key={m.id} value={m.id}>
                         {m.legenda ? `${m.legenda} — ` : ''}
                         {`${m.grad} ${m.nomeGuerra}`.trim()}
+                        {normalizeEfetivo(m.efetivo)
+                          ? ` [${formatEfetivoLabel(m.efetivo, efetivos)}]`
+                          : ''}
                         {m.admin && m.role === 'admin'
                           ? ' (Admin / Escalante)'
                           : m.admin
@@ -3262,6 +4178,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               memberId={realUserMember?.id}
               userLabel={currentUserLabel}
               onNavigateTab={handleNotificationNavigateTab}
+              onLogNotificationAction={(msg) => logChange('notificacoes', msg)}
+              onOpenNotificationsTab={() => navigateToTab('notificacoes')}
             />
             <PWAInstallButton variant="toolbar" />
             {(topSelectMonths.length > 0 ||
@@ -3270,6 +4188,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   (m) => m.monthKey === currentSchedule.monthKey
                 ))) &&
               activeTab !== 'previa' &&
+              activeTab !== 'notificacoes' &&
               activeTab !== 'sobre' && (
               <select
                 value={selectedMonthKey}
@@ -3379,18 +4298,18 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           {activeTab === 'inicio' && isDutySupervisor ? (
             <SupervisorHomeView
               member={currentUserMember}
-              roster={rosterPublic}
+              roster={scopedRosterPublic}
               userDisplayName={viewDisplayName}
               userLegenda={effectiveUserLegenda}
               userUid={viewUserUid}
               months={visibleMonths}
-              unavailabilities={unavailabilities}
-              permutas={permutas}
+              unavailabilities={scopedUnavailabilities}
+              permutas={scopedPermutas}
               isAdmin={viewIsAdmin}
               settings={settings}
               accessLabel={accessTimestampLabel}
               onOpenScheduleMonth={(monthKey) =>
-                navigateToTab('escala', monthKey)
+                navigateToTab(viewIsAdmin ? 'escala' : 'escala_geral', monthKey)
               }
               onOpenUnavailabilities={() => navigateToTab('indisponibilidades')}
               onOpenPermutas={() => navigateToTab('permutas')}
@@ -3404,12 +4323,17 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             <AdminHomeView
               member={currentUserMember}
               userDisplayName={viewDisplayName}
-              roster={rosterFull}
-              months={hydratedMonths}
-              unavailabilities={unavailabilities}
-              permutas={permutas}
+              roster={scopedRosterFull}
+              months={scopedHydratedMonths}
+              unavailabilities={scopedUnavailabilities}
+              permutas={scopedPermutas}
               settings={settings}
               accessLabel={accessTimestampLabel}
+              dualTeamMode={dualTeamMode}
+              turno1Label={efetivoSlots.turno1Sigla}
+              turno2Label={efetivoSlots.turno2Sigla}
+              turno1EfetivoId={efetivoSlots.turno1EfetivoId}
+              turno2EfetivoId={efetivoSlots.turno2EfetivoId}
               onOpenScheduleMonth={(monthKey) =>
                 navigateToTab('escala', monthKey)
               }
@@ -3428,17 +4352,21 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             />
           ) : activeTab === 'permutas' ? (
             <PermutasView
-              key={simulatedMemberId || 'self'}
+              key={`${simulatedMemberId || 'self'}-${activeEfetivoScope}`}
               months={visibleMonths}
               selectedMonthKey={selectedMonthKey}
-              roster={rosterFull}
-              unavailabilities={unavailabilities}
-              permutas={permutas}
+              roster={scopedRosterFull}
+              unavailabilities={scopedUnavailabilities}
+              permutas={scopedPermutas}
               isAdmin={viewIsAdmin}
-              isDutySupervisor={isDutySupervisor}
               userUid={viewUserUid}
               userLegenda={effectiveUserLegenda}
               userLabel={activeActorLabel}
+              dualTeamMode={dualTeamMode}
+              turno1Label={efetivoSlots.turno1Sigla}
+              turno2Label={efetivoSlots.turno2Sigla}
+              turno1EfetivoId={efetivoSlots.turno1EfetivoId}
+              turno2EfetivoId={efetivoSlots.turno2EfetivoId}
               onCreatePermuta={handleCreatePermuta}
               onAcceptPermuta={handleAcceptPermuta}
               onRejectPermuta={handleRejectPermuta}
@@ -3450,9 +4378,11 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
           ) : activeTab === 'dados' ? (
             <SettingsAndRosterView
               settings={settings}
-              roster={rosterFull}
-              rosterHistory={rosterHistory}
+              roster={scopedRosterFull}
+              rosterHistory={scopedRosterHistory}
               service24hConfig={service24hConfig}
+              efetivos={efetivos}
+              activeTurnoSlot={activeTurnoSlot}
               unlinkedDbAccounts={unlinkedDbAccounts}
               isAdmin={viewIsAdmin}
               canManageUsers={viewIsSuperAdmin}
@@ -3510,6 +4440,7 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 setSettings(updated);
                 const changedFields: string[] = [];
                 if (prev.escalante !== updated.escalante) changedFields.push('Escalante');
+                if ((prev.chTcst || '') !== (updated.chTcst || '')) changedFields.push('Ch TCST');
                 if (prev.chTiop !== updated.chTiop) changedFields.push('Ch TIOP');
                 if (prev.chSti !== updated.chSti) changedFields.push('Ch STI');
                 if ((prev.chCtr || '') !== (updated.chCtr || '')) changedFields.push('Ch CTR');
@@ -3528,10 +4459,8 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 if (prev.calLocal !== updated.calLocal) changedFields.push('Local / OM');
                 if (prev.calDescricao !== updated.calDescricao) changedFields.push('Descrição Agenda');
                 if (prev.agendaConviteId !== updated.agendaConviteId) changedFields.push('Agenda Convite');
-                if (prev.agendaEscalaId !== updated.agendaEscalaId) changedFields.push('Agenda Escala');
-                if (JSON.stringify(prev.crtecMap) !== JSON.stringify(updated.crtecMap)) {
-                  changedFields.push('Mapa CRTEC');
-                }
+                if (prev.agendaEscalaId !== updated.agendaEscalaId) changedFields.push(`Agenda Escala ${efetivoSlots.turno1Sigla}`);
+                if ((prev.agendaEscalaTurno2Id || '') !== (updated.agendaEscalaTurno2Id || '')) changedFields.push(`Agenda Escala ${efetivoSlots.turno2Sigla}`);
                 await logChange(
                   'parametros',
                   `Atualizou parâmetros do sistema/unidade${
@@ -3545,40 +4474,21 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 const prevMember = rosterFull.find((r) => r.id === member.id);
                 const isNew = !prevMember;
                 await saveRosterMemberFull(member);
-                let shiftedCount = 0;
-                if (isNew) {
-                  const targetAnt = Number(member.ant);
-                  const toShift = rosterFull
-                    .filter((m) => m.ant >= targetAnt)
-                    .map((m) => ({
-                      id: m.id,
-                      ant: Math.min(999, m.ant + 1),
-                    }));
-                  if (toShift.length > 0) {
-                    shiftedCount = toShift.length;
-                    await saveRosterOrder(toShift);
-                  }
-                }
                 const displayName = `${member.grad} ${member.nomeGuerra}`.trim();
                 const legPart = member.legenda ? ` (${member.legenda})` : '';
                 if (isNew) {
                   await logChange(
                     'usuario',
                     `Cadastrou usuário ${displayName}${legPart} (Efetivo: ${formatEfetivoLabel(
-                      member.efetivo
-                    )}, Ant: ${
-                      member.ant
-                    }${member.email ? `, ${member.email}` : ''}${
+                      member.efetivo,
+                      efetivos
+                    )}${member.email ? `, ${member.email}` : ''}${
                       member.admin && member.role === 'admin'
                         ? ', Admin, Escalante'
                         : member.admin
                         ? ', Admin'
                         : member.role === 'admin'
                         ? ', Escalante'
-                        : ''
-                    }${
-                      shiftedCount > 0
-                        ? `, antiguidade de ${shiftedCount} usuário(s) incrementada`
                         : ''
                     }).`
                   );
@@ -3599,8 +4509,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   ) {
                     changes.push(
                       `Efetivo: ${formatEfetivoLabel(
-                        prevMember.efetivo
-                      )} → ${formatEfetivoLabel(member.efetivo)}`
+                        prevMember.efetivo,
+                        efetivos
+                      )} → ${formatEfetivoLabel(member.efetivo, efetivos)}`
                     );
                   }
                   if (prevMember.ant !== member.ant) {
@@ -3656,7 +4567,6 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                         excluso: Boolean(member.excluso),
                         sup: member.sup !== false,
                         fixo: member.fixo !== false,
-                        ant: member.ant,
                         ...(member.crtecCode ? { crtecCode: member.crtecCode } : {}),
                       },
                       note: 'Cadastro inicial do militar',
@@ -3724,26 +4634,67 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 await refreshRosterQuietly();
               }}
               onReorderRoster={async (ordered) => {
-                const withUpdatedAnt = ordered.map((m, idx) => ({
-                  ...m,
-                  ant: idx + 1,
-                }));
-                setRosterFull(withUpdatedAnt);
+                const prevRosterFull = rosterFull;
+                const prevRosterPublic = rosterPublic;
+                const prevAntById = new Map(
+                  prevRosterFull.map((m) => [m.id, Number(m.ant)])
+                );
+                const sortedGlobal = [...prevRosterFull].sort(
+                  (a, b) => a.ant - b.ant
+                );
+                const orderedIds = new Set(ordered.map((m) => m.id));
+                let cursor = 0;
+                const mergedOrdered = sortedGlobal
+                  .map((m) => (orderedIds.has(m.id) ? ordered[cursor++] : m))
+                  .concat(ordered.slice(cursor))
+                  .map((m, idx) => ({
+                    ...m,
+                    ant: idx + 1,
+                  }));
+
+                const changedItems = mergedOrdered
+                  .filter((m) => prevAntById.get(m.id) !== m.ant)
+                  .map((m) => ({ id: m.id, ant: m.ant }));
+
+                setRosterFull(mergedOrdered);
                 setRosterPublic(
-                  withUpdatedAnt.map(
+                  mergedOrdered.map(
                     ({ saram: _s, contato: _c, email: _e, ...pub }) => pub
                   )
                 );
-                await saveRosterOrder(
-                  withUpdatedAnt.map((m) => ({ id: m.id, ant: m.ant }))
-                );
-                await logChange(
-                  'usuario',
-                  `Reordenou a antiguidade do efetivo (${withUpdatedAnt
-                    .map((m) => m.legenda || m.nomeGuerra)
-                    .join(' > ')}).`
-                );
+
+                try {
+                  if (changedItems.length > 0) {
+                    await saveRosterOrder(changedItems);
+                  }
+                  await logChange(
+                    'usuario',
+                    `Reordenou a antiguidade do efetivo${
+                      activeEfetivoSigla ? ` (${activeEfetivoSigla})` : ''
+                    } (${ordered
+                      .map((m) => m.legenda || m.nomeGuerra)
+                      .join(' > ')}).`
+                  );
+                } catch (err) {
+                  setRosterFull(prevRosterFull);
+                  setRosterPublic(prevRosterPublic);
+                  throw err;
+                }
               }}
+            />
+          ) : activeTab === 'notificacoes' ? (
+            <NotificationsView
+              uid={user.uid}
+              email={user.email || ''}
+              legenda={realUserLegenda}
+              memberId={realUserMember?.id}
+              userLabel={currentUserLabel}
+              isAdmin={viewIsAdmin}
+              isSimulated={Boolean(simulatedMember)}
+              preferences={notificationPrefs}
+              isLoadingPreferences={notificationPrefsLoading}
+              onUpdatePreferences={handleUpdateNotificationPrefs}
+              onLogDeviceChange={(msg) => logChange('notificacoes', msg)}
             />
           ) : activeTab === 'sobre' ? (
             <AboutView
@@ -3761,19 +4712,19 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             />
           ) : activeTab === 'previa' && viewIsAdmin ? (
             <PreviewProjectionView
-              months={hydratedMonths}
-              roster={rosterPublic}
-              rosterHistory={rosterHistory}
-              rosterChanges={rosterChanges}
-              unavailabilities={unavailabilities}
+              months={scopedHydratedMonths}
+              roster={scopedRosterPublic}
+              rosterHistory={scopedRosterHistory}
+              rosterChanges={scopedRosterChanges}
+              unavailabilities={scopedUnavailabilities}
               maxSvc={service24hConfig.maxSvc}
               minRestShifts={service24hConfig.minRestShifts}
             />
           ) : activeTab === 'indisponibilidades' ? (
             <UnavailabilitiesView
               schedule={currentSchedule}
-              roster={rosterPublic}
-              unavailabilities={unavailabilities}
+              roster={scopedRosterPublic}
+              unavailabilities={scopedUnavailabilities}
               isAdmin={viewIsAdmin}
               userUid={viewUserUid}
               userLegenda={effectiveUserLegenda}
@@ -3783,6 +4734,69 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
               onConfirmSituation={handleConfirmUnavailability}
               onDelete={handleDeleteUnavailability}
             />
+          ) : activeTab === 'escala_geral' ? (
+            !currentRawSchedule ||
+            (!viewIsAdmin &&
+              getScheduleDisplayStatus(currentRawSchedule).status === 'open') ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-3">
+                <p className="text-sm text-slate-600">
+                  Nenhuma competência mensal disponível ainda.
+                </p>
+                {viewIsAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openOverlay('newMonth')}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+                  >
+                    Criar primeiro mês
+                  </button>
+                )}
+              </div>
+            ) : (
+              <MonthlyScheduleBoardView
+                key={currentRawSchedule.monthKey}
+                schedule={currentRawSchedule}
+                roster={currentRawMonthRoster}
+                turno1Label={efetivoSlots.turno1Sigla}
+                turno2Label={efetivoSlots.turno2Sigla}
+                turno1EfetivoId={efetivoSlots.turno1EfetivoId}
+                turno2EfetivoId={efetivoSlots.turno2EfetivoId}
+                currentMemberId={currentUserMember?.id}
+                userLegenda={effectiveUserLegenda}
+                userEfetivoId={currentUserMember?.efetivo}
+              />
+            )
+          ) : activeTab === 'imprimir' ? (
+            !currentRawSchedule ||
+            (!viewIsAdmin &&
+              getScheduleDisplayStatus(currentRawSchedule).status === 'open') ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-3">
+                <p className="text-sm text-slate-600">
+                  Nenhuma competência mensal disponível ainda.
+                </p>
+                {viewIsAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openOverlay('newMonth')}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 cursor-pointer"
+                  >
+                    Criar primeiro mês
+                  </button>
+                )}
+              </div>
+            ) : (
+              <PrintView
+                schedule={currentRawSchedule}
+                roster={currentRawMonthRosterFull}
+                settings={settings}
+                service24hConfig={service24hConfig}
+                unavailabilities={unavailabilities}
+                turno1Label={efetivoSlots.turno1Sigla}
+                turno2Label={efetivoSlots.turno2Sigla}
+                turno1EfetivoId={efetivoSlots.turno1EfetivoId}
+                turno2EfetivoId={efetivoSlots.turno2EfetivoId}
+              />
+            )
           ) : !currentSchedule ||
             (!viewIsAdmin &&
               getScheduleDisplayStatus(currentSchedule).status === 'open') ? (
@@ -3802,9 +4816,9 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
             </div>
           ) : (
             <>
-              {activeTab === 'escala' && (
+              {activeTab === 'escala' && viewIsAdmin && (
                 <ScheduleEditorView
-                  key={currentSchedule.monthKey}
+                  key={`${currentSchedule.monthKey}-${activeEfetivoScope}`}
                   schedule={currentSchedule}
                   prevMonthSchedule={prevMonthSchedule}
                   isLatestMonth={
@@ -3823,10 +4837,16 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                   }
                   roster={currentMonthRoster}
                   settings={settings}
-                  unavailabilities={unavailabilities}
+                  unavailabilities={scopedUnavailabilities}
                   minRestShifts={service24hConfig.minRestShifts}
                   isAdmin={viewIsAdmin}
                   userLegenda={effectiveUserLegenda}
+                  dualTeamMode={dualTeamMode}
+                  activeTeamLabel={activeEfetivoSigla}
+                  turno1Label={efetivoSlots.turno1Sigla}
+                  turno2Label={efetivoSlots.turno2Sigla}
+                  turno1EfetivoId={efetivoSlots.turno1EfetivoId}
+                  turno2EfetivoId={efetivoSlots.turno2EfetivoId}
                   onSaveSchedule={handleSaveSchedule}
                   onDeleteSchedule={handleDeleteSchedule}
                   onOpenQuantitative={() => navigateToTab('quantitativo')}
@@ -3835,13 +4855,13 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
 
               {activeTab === 'quantitativo' && viewIsAdmin && (
                 <QuantitativeView
-                  key={currentSchedule.monthKey}
+                  key={`${currentSchedule.monthKey}-${activeEfetivoScope}`}
                   schedule={currentSchedule}
                   roster={currentMonthRoster}
-                  baseRoster={rosterPublic}
-                  rosterChanges={rosterChanges}
+                  baseRoster={scopedRosterPublic}
+                  rosterChanges={scopedRosterChanges}
                   hasHistory={rosterHistory.length > 0}
-                  unavailabilities={unavailabilities}
+                  unavailabilities={scopedUnavailabilities}
                   maxSvc={service24hConfig.maxSvc}
                   minRestShifts={service24hConfig.minRestShifts}
                   isAdmin={viewIsAdmin}
@@ -3849,28 +4869,22 @@ export const EscalaWorkspace: React.FC<EscalaWorkspaceProps> = ({
                 />
               )}
 
-              {activeTab === 'crtec_agenda' && (
+              {activeTab === 'crtec_agenda' && viewIsAdmin && (
                 <CrtecAndAgendaView
                   schedule={currentSchedule}
                   roster={currentMonthRosterFull}
                   settings={settings}
-                  unavailabilities={unavailabilities}
                   auditLogs={auditLogs}
                   currentUserLabel={activeActorLabel}
                   isAdmin={viewIsAdmin}
+                  activeTurnoSlot={activeTurnoSlot}
+                  turno1Label={efetivoSlots.turno1Sigla}
+                  turno2Label={efetivoSlots.turno2Sigla}
+                  turno1EfetivoId={efetivoSlots.turno1EfetivoId}
+                  turno2EfetivoId={efetivoSlots.turno2EfetivoId}
                   workspaceToken={workspaceToken}
                   onRequestWorkspaceToken={onRequestWorkspaceToken}
                   onSaveSchedule={handleSaveSchedule}
-                />
-              )}
-
-              {activeTab === 'imprimir' && (
-                <PrintView
-                  schedule={currentSchedule}
-                  roster={currentMonthRosterFull}
-                  settings={settings}
-                  service24hConfig={service24hConfig}
-                  unavailabilities={unavailabilities}
                 />
               )}
             </>

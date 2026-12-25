@@ -12,9 +12,19 @@ export class GoogleWorkspaceError extends Error {
 export interface PublishAgendaResult {
   deletedConvite: number;
   deletedEscala: number;
+  deletedEscalaTurno1: number;
+  deletedEscalaTurno2: number;
   createdConvite: number;
   createdEscala: number;
+  createdEscalaTurno1: number;
+  createdEscalaTurno2: number;
   errors: string[];
+}
+
+export interface PublishAgendaOptions {
+  scopeSlot?: 0 | 1 | 2;
+  turno1Label?: string;
+  turno2Label?: string;
 }
 
 interface GoogleCalendarEventItem {
@@ -25,6 +35,23 @@ interface GoogleCalendarEventItem {
     dateTime?: string;
     date?: string;
   };
+  extendedProperties?: {
+    private?: Record<string, string>;
+    shared?: Record<string, string>;
+  };
+}
+
+function eventMatchesConviteSlot(
+  item: GoogleCalendarEventItem,
+  slot: 0 | 1 | 2
+): boolean {
+  if (slot === 0) return true;
+  const tag =
+    item.extendedProperties?.private?.satecSlot ||
+    item.extendedProperties?.shared?.satecSlot ||
+    '';
+  if (slot === 2) return tag === '2';
+  return tag === '1' || tag === '';
 }
 
 export async function publishAgendaToGoogleCalendar(
@@ -34,12 +61,19 @@ export async function publishAgendaToGoogleCalendar(
   target: 'convite' | 'escala' | 'both',
   year: number,
   month: number,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  options?: PublishAgendaOptions
 ): Promise<PublishAgendaResult> {
+  const scopeSlot: 0 | 1 | 2 = options?.scopeSlot ?? 1;
+  const turno1Label = options?.turno1Label || 'IOP';
+  const turno2Label = options?.turno2Label || 'COM';
+
   let deletedConvite = 0;
-  let deletedEscala = 0;
+  let deletedEscalaTurno1 = 0;
+  let deletedEscalaTurno2 = 0;
   let createdConvite = 0;
-  let createdEscala = 0;
+  let createdEscalaTurno1 = 0;
+  let createdEscalaTurno2 = 0;
   const errors: string[] = [];
 
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -161,10 +195,12 @@ export async function publishAgendaToGoogleCalendar(
 
   const clearCalendarMonth = async (
     calendarId: string,
-    label: string
+    label: string,
+    filterFn?: (item: GoogleCalendarEventItem) => boolean
   ): Promise<number> => {
     onProgress?.(`Verificando eventos anteriores em ${label}...`);
-    const existing = await listMonthEvents(calendarId);
+    const allExisting = await listMonthEvents(calendarId);
+    const existing = filterFn ? allExisting.filter(filterFn) : allExisting;
     let deleted = 0;
 
     for (let i = 0; i < existing.length; i++) {
@@ -219,14 +255,31 @@ export async function publishAgendaToGoogleCalendar(
     }
   };
 
-  const conviteId = settings.agendaConviteId.trim();
-  const escalaId = settings.agendaEscalaId.trim();
-  const shouldConvite = (target === 'convite' || target === 'both') && Boolean(conviteId);
-  const shouldEscala = (target === 'escala' || target === 'both') && Boolean(escalaId);
+  const conviteId = (settings.agendaConviteId || '').trim();
+  const escala1Id = (settings.agendaEscalaId || '').trim();
+  const escala2Id = (settings.agendaEscalaTurno2Id || '').trim();
+  const includeSlot1 = scopeSlot === 0 || scopeSlot === 1;
+  const includeSlot2 = scopeSlot === 0 || scopeSlot === 2;
+  const shouldConvite =
+    (target === 'convite' || target === 'both') && Boolean(conviteId);
+  const shouldEscala1 =
+    (target === 'escala' || target === 'both') &&
+    includeSlot1 &&
+    Boolean(escala1Id);
+  const shouldEscala2 =
+    (target === 'escala' || target === 'both') &&
+    includeSlot2 &&
+    Boolean(escala2Id);
+  const sameEscalaCalendar =
+    shouldEscala1 && shouldEscala2 && escala1Id === escala2Id;
 
   if (shouldConvite) {
     try {
-      deletedConvite = await clearCalendarMonth(conviteId, 'Agenda Convite');
+      deletedConvite = await clearCalendarMonth(
+        conviteId,
+        'Agenda Convite',
+        (item) => eventMatchesConviteSlot(item, scopeSlot)
+      );
     } catch (err) {
       if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
       errors.push(
@@ -235,30 +288,62 @@ export async function publishAgendaToGoogleCalendar(
     }
   }
 
-  if (shouldEscala) {
+  if (shouldEscala1) {
     try {
-      deletedEscala = await clearCalendarMonth(escalaId, 'Agenda Escala');
+      deletedEscalaTurno1 = await clearCalendarMonth(
+        escala1Id,
+        `Agenda Escala ${turno1Label}`
+      );
     } catch (err) {
       if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
       errors.push(
-        `Limpeza Agenda Escala: ${err instanceof Error ? err.message : 'erro'}`
+        `Limpeza Agenda Escala ${turno1Label}: ${
+          err instanceof Error ? err.message : 'erro'
+        }`
+      );
+    }
+  }
+
+  if (shouldEscala2 && !sameEscalaCalendar) {
+    try {
+      deletedEscalaTurno2 = await clearCalendarMonth(
+        escala2Id,
+        `Agenda Escala ${turno2Label}`
+      );
+    } catch (err) {
+      if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
+      errors.push(
+        `Limpeza Agenda Escala ${turno2Label}: ${
+          err instanceof Error ? err.message : 'erro'
+        }`
       );
     }
   }
 
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
+    const evSlot: 1 | 2 = ev.turnoSlot === 2 ? 2 : 1;
+    const evTeamLabel =
+      ev.teamLabel || (evSlot === 2 ? turno2Label : turno1Label);
     onProgress?.(
-      `Publicando evento ${i + 1} de ${events.length} (${ev.summary} · dia ${ev.day})...`
+      `Publicando evento ${i + 1} de ${events.length} (${ev.summary} · ${evTeamLabel} · dia ${ev.day})...`
     );
 
-    if (shouldConvite) {
+    if (
+      shouldConvite &&
+      ((evSlot === 1 && includeSlot1) || (evSlot === 2 && includeSlot2))
+    ) {
       const payload: Record<string, unknown> = {
         summary: 'SUP',
         description: settings.calDescricao,
         location: settings.calLocal,
         start: { date: ev.startDate },
         end: { date: ev.endDate },
+        extendedProperties: {
+          private: {
+            satecSlot: String(evSlot),
+          },
+        },
       };
       if (ev.attendeeEmail) {
         payload.attendees = [{ email: ev.attendeeEmail }];
@@ -276,7 +361,7 @@ export async function publishAgendaToGoogleCalendar(
       }
     }
 
-    if (shouldEscala) {
+    if (evSlot === 1 && shouldEscala1) {
       const payload: Record<string, unknown> = {
         summary: ev.summary,
         description: settings.calDescricao,
@@ -285,12 +370,33 @@ export async function publishAgendaToGoogleCalendar(
         end: { date: ev.endDate },
       };
       try {
-        await postEvent(escalaId, payload);
-        createdEscala++;
+        await postEvent(escala1Id, payload);
+        createdEscalaTurno1++;
       } catch (err) {
         if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
         errors.push(
-          `Escala dia ${ev.day} (${ev.summary}): ${
+          `Escala ${turno1Label} dia ${ev.day} (${ev.summary}): ${
+            err instanceof Error ? err.message : 'erro'
+          }`
+        );
+      }
+    }
+
+    if (evSlot === 2 && shouldEscala2) {
+      const payload: Record<string, unknown> = {
+        summary: ev.summary,
+        description: settings.calDescricao,
+        location: settings.calLocal,
+        start: { date: ev.startDate },
+        end: { date: ev.endDate },
+      };
+      try {
+        await postEvent(escala2Id, payload);
+        createdEscalaTurno2++;
+      } catch (err) {
+        if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
+        errors.push(
+          `Escala ${turno2Label} dia ${ev.day} (${ev.summary}): ${
             err instanceof Error ? err.message : 'erro'
           }`
         );
@@ -300,9 +406,13 @@ export async function publishAgendaToGoogleCalendar(
 
   return {
     deletedConvite,
-    deletedEscala,
+    deletedEscala: deletedEscalaTurno1 + deletedEscalaTurno2,
+    deletedEscalaTurno1,
+    deletedEscalaTurno2,
     createdConvite,
-    createdEscala,
+    createdEscala: createdEscalaTurno1 + createdEscalaTurno2,
+    createdEscalaTurno1,
+    createdEscalaTurno2,
     errors,
   };
 }
@@ -327,7 +437,8 @@ export async function clearMonthFromGoogleCalendar(
     'both',
     year,
     month,
-    onProgress
+    onProgress,
+    { scopeSlot: 0 }
   );
   return {
     deletedConvite: result.deletedConvite,
@@ -342,6 +453,11 @@ export interface SyncSpecificDaysResult {
   errors: string[];
 }
 
+export interface SyncSpecificDaysOptions {
+  slot?: 1 | 2;
+  teamLabel?: string;
+}
+
 export async function syncSpecificDaysInGoogleCalendar(
   dayUpdates: Array<{
     isoDate: string;
@@ -349,14 +465,23 @@ export async function syncSpecificDaysInGoogleCalendar(
   }>,
   settings: GlobalSettings,
   accessToken: string,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  options?: SyncSpecificDaysOptions
 ): Promise<SyncSpecificDaysResult> {
   let updatedConvite = 0;
   let updatedEscala = 0;
   const errors: string[] = [];
 
-  const conviteId = settings.agendaConviteId.trim();
-  const escalaId = settings.agendaEscalaId.trim();
+  const slot: 1 | 2 = options?.slot === 2 ? 2 : 1;
+  const escalaLabel = options?.teamLabel
+    ? `Agenda Escala ${options.teamLabel}`
+    : slot === 2
+    ? 'Agenda Escala COM'
+    : 'Agenda Escala IOP';
+  const conviteId = (settings.agendaConviteId || '').trim();
+  const escalaId = (
+    slot === 2 ? settings.agendaEscalaTurno2Id || '' : settings.agendaEscalaId || ''
+  ).trim();
 
   const parseErrorMsg = async (res: Response) => {
     let msg = `HTTP ${res.status}`;
@@ -476,7 +601,9 @@ export async function syncSpecificDaysInGoogleCalendar(
       try {
         const existing = await listDayEvents(conviteId, isoDate);
         for (const ev of existing) {
-          if (ev.id) await deleteEvent(conviteId, ev.id);
+          if (ev.id && eventMatchesConviteSlot(ev, slot)) {
+            await deleteEvent(conviteId, ev.id);
+          }
         }
         if (newEvent) {
           const payload: Record<string, unknown> = {
@@ -485,6 +612,11 @@ export async function syncSpecificDaysInGoogleCalendar(
             location: settings.calLocal,
             start: { date: newEvent.startDate },
             end: { date: newEvent.endDate },
+            extendedProperties: {
+              private: {
+                satecSlot: String(slot),
+              },
+            },
           };
           if (newEvent.attendeeEmail) {
             payload.attendees = [{ email: newEvent.attendeeEmail }];
@@ -522,7 +654,7 @@ export async function syncSpecificDaysInGoogleCalendar(
       } catch (err) {
         if (err instanceof GoogleWorkspaceError && err.status === 401) throw err;
         errors.push(
-          `Agenda Escala (${brDate}): ${
+          `${escalaLabel} (${brDate}): ${
             err instanceof Error ? err.message : 'erro'
           }`
         );

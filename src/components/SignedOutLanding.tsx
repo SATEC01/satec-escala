@@ -94,8 +94,8 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                 <p className="mt-5 text-base text-slate-600 leading-relaxed max-w-xl">
                   Substitua planilhas mensais isoladas por um painel único para
                   planejar cotas no Quantitativo, montar a escala com detecção
-                  automática de conflitos e virada de mês, gerar saída CRTEC,
-                  imprimir e publicar turnos direto no Google Calendar.
+                  automática de conflitos e virada de mês, imprimir e publicar
+                  turnos direto no Google Calendar.
                 </p>
 
                 <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -177,11 +177,11 @@ export const SignedOutLanding: React.FC<SignedOutLandingProps> = ({
                       />
                       <div>
                         <div className="text-sm font-medium text-slate-900">
-                          CRTEC, Impressão e Google Calendar
+                          Impressão e Google Calendar
                         </div>
                         <div className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                          Traduz legendas para o CRTEC, gera PDF oficial e cria
-                          eventos nas agendas da equipe.
+                          Gera PDF oficial para impressão e cria eventos
+                          automaticamente nas agendas da equipe.
                         </div>
                       </div>
                     </div>

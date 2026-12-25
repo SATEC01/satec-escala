@@ -18,7 +18,8 @@ const CATEGORY_LABELS: Record<AuditLogCategory, string> = {
   usuario: 'Usuário',
   parametros: 'Parâmetros',
   servico24h: 'Serviço 24h',
-  agenda: 'Agenda / CRTEC',
+  agenda: 'Google Agenda',
+  notificacoes: 'Notificações',
   sistema: 'Sistema',
 };
 

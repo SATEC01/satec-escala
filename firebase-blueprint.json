@@ -29,12 +29,14 @@
     },
     "GlobalSettings": {
       "title": "GlobalSettings",
-      "description": "Unit parameters, command chain signatures, workload constants, Google Calendar IDs, and CRTEC legend mapping.",
+      "description": "Unit parameters, command chain signatures, workload constants, and Google Calendar IDs.",
       "type": "object",
       "properties": {
         "escalante": { "type": "string", "maxLength": 200 },
         "escalanteAbrev": { "type": "string", "maxLength": 120 },
+        "chTcst": { "type": "string", "maxLength": 200 },
         "chTiop": { "type": "string", "maxLength": 200 },
+        "chTurno2": { "type": "string", "maxLength": 200 },
         "chSti": { "type": "string", "maxLength": 200 },
         "chCtr": { "type": "string", "maxLength": 200 },
         "chDt": { "type": "string", "maxLength": 200 },
@@ -44,11 +46,14 @@
         "tipoEtapa": { "type": "string", "maxLength": 80 },
         "graduacoes": { "type": "string", "maxLength": 300 },
         "efetivoTiop": { "type": "number" },
+        "efetivoTurno2": { "type": "number" },
         "chTurno": { "type": "number" },
         "chExp": { "type": "number" },
         "chInst": { "type": "number" },
         "agendaConviteId": { "type": "string", "maxLength": 200 },
         "agendaEscalaId": { "type": "string", "maxLength": 200 },
+        "agendaConviteTurno2Id": { "type": "string", "maxLength": 200 },
+        "agendaEscalaTurno2Id": { "type": "string", "maxLength": 200 },
         "calDescricao": { "type": "string", "maxLength": 200 },
         "calLocal": { "type": "string", "maxLength": 200 },
         "turnoInicio": { "type": "string", "maxLength": 10 },
@@ -98,10 +103,24 @@
         "fixo": { "type": "boolean" },
         "admin": { "type": "boolean" },
         "excluso": { "type": "boolean" },
-        "efetivo": { "type": "string", "enum": ["iop", "tel", ""] },
+        "efetivo": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]*$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["legenda", "nomeGuerra", "grad", "esp", "ant", "crtecCode", "active", "updatedAt"]
+    },
+    "Efetivo": {
+      "title": "Efetivo",
+      "description": "Team/efetivo reference table mapping immutable IDs to editable acronym (sigla), full name, and duty turn slot.",
+      "type": "object",
+      "properties": {
+        "sigla": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "nome": { "type": "string", "maxLength": 120 },
+        "turnoSlot": { "type": "number" },
+        "order": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sigla", "nome", "turnoSlot", "order", "active", "updatedAt"]
     },
     "RosterPrivate": {
       "title": "RosterPrivate",
@@ -134,6 +153,11 @@
         "notes": { "type": "string", "maxLength": 2000 },
         "baseShifts": { "type": "number" },
         "unavailPerShift": { "type": "number" },
+        "baseShiftsTurno2": { "type": "number" },
+        "unavailPerShiftTurno2": { "type": "number" },
+        "rosterSnapshot": { "type": "array" },
+        "publishedAt": { "type": "string", "maxLength": 40 },
+        "publishedBy": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "maxLength": 200 }
       },
@@ -200,6 +224,8 @@
         "chSex": { "type": "number" },
         "maxSvc": { "type": "number" },
         "minRestShifts": { "type": "number" },
+        "maxSvcTurno2": { "type": "number" },
+        "minRestShiftsTurno2": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["chSegQui", "chSex", "updatedAt"]
@@ -255,6 +281,7 @@
             "parametros",
             "servico24h",
             "agenda",
+            "notificacoes",
             "sistema"
           ]
         },
@@ -265,18 +292,25 @@
     },
     "Permuta": {
       "title": "Permuta",
-      "description": "Shift swap request or admin-executed swap between two duty supervisors within the same month.",
+      "description": "Shift swap request submitted by a solicitante for admin/escalante approval between two duty supervisors within the same month.",
       "type": "object",
       "properties": {
         "type": { "type": "string", "enum": ["casada", "simples"] },
+        "efetivo": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "solicitanteUid": { "type": "string", "maxLength": 128 },
+        "solicitanteName": { "type": "string", "maxLength": 100 },
+        "solicitanteEmail": { "type": "string", "maxLength": 200 },
+        "solicitanteLegenda": { "type": "string", "maxLength": 8 },
         "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "requesterEmail": { "type": "string", "maxLength": 200 },
         "requesterName": { "type": "string", "maxLength": 100 },
         "requesterLegenda": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "requesterMemberId": { "type": "string", "maxLength": 128 },
         "fromMonthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
         "fromDay": { "type": "number" },
         "fromDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
         "targetLegenda": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "targetMemberId": { "type": "string", "maxLength": 128 },
         "targetName": { "type": "string", "maxLength": 100 },
         "targetEmail": { "type": "string", "maxLength": 200 },
         "toMonthKey": { "type": "string", "maxLength": 7 },
@@ -381,6 +415,7 @@
       "properties": {
         "type": { "type": "string", "maxLength": 60 },
         "targetLegendas": { "type": "array" },
+        "targetMemberIds": { "type": "array" },
         "title": { "type": "string", "maxLength": 120 },
         "body": { "type": "string", "maxLength": 500 },
         "url": { "type": "string", "maxLength": 200 },
@@ -406,6 +441,20 @@
         "createdAt"
       ]
     },
+    "NotificationPreferences": {
+      "title": "NotificationPreferences",
+      "description": "Per-user push notification category preferences (all enabled by default).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "emailLower": { "type": "string", "maxLength": 200 },
+        "memberId": { "type": "string", "maxLength": 128 },
+        "legenda": { "type": "string", "maxLength": 8 },
+        "preferences": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "emailLower", "preferences", "updatedAt"]
+    },
     "SystemMaintenance": {
       "title": "SystemMaintenance",
       "description": "Global maintenance mode flag controlled exclusively by the master account from the console.",
@@ -429,7 +478,11 @@
     },
     "/settings/{configId}": {
       "schema": { "$ref": "#/entities/GlobalSettings" },
-      "description": "Global unit configuration and CRTEC legend mapping."
+      "description": "Global unit configuration."
+    },
+    "/efetivos/{efetivoId}": {
+      "schema": { "$ref": "#/entities/Efetivo" },
+      "description": "Reference table of teams/efetivos associating immutable IDs to editable display names and duty slots."
     },
     "/roster/{memberId}": {
       "schema": { "$ref": "#/entities/RosterMember" },
@@ -474,6 +527,10 @@
     "/notifications_queue/{notifId}": {
       "schema": { "$ref": "#/entities/NotificationQueueItem" },
       "description": "Unified queue of pending and dispatched push notifications."
+    },
+    "/notification_preferences/{uid}": {
+      "schema": { "$ref": "#/entities/NotificationPreferences" },
+      "description": "Per-user push notification preferences synced across devices."
     },
     "/system/maintenance": {
       "schema": { "$ref": "#/entities/SystemMaintenance" },

@@ -1,11 +1,18 @@
 import React, { useMemo } from 'react';
-import type { GlobalSettings, MonthlySchedule, RosterFull } from '../../types/escala';
+import {
+  normalizeEfetivo,
+  type GlobalSettings,
+  type MonthlySchedule,
+  type RosterFull,
+} from '../../types/escala';
 import { isRosterMemberActive, MONTH_NAMES_PT } from '../../lib/scheduleEngine';
 
 interface PrintEtapasSheetProps {
   schedule: MonthlySchedule;
   roster: RosterFull[];
   settings: GlobalSettings;
+  turno1EfetivoId?: string;
+  turno2EfetivoId?: string;
 }
 
 interface EtapasMemberRow {
@@ -13,16 +20,26 @@ interface EtapasMemberRow {
   days: Set<number>;
 }
 
+function getSafeAnt(ant: number | undefined): number {
+  const n = Number(ant);
+  return Number.isFinite(n) && n > 0 ? n : 9999;
+}
+
 export const PrintEtapasSheet: React.FC<PrintEtapasSheetProps> = ({
   schedule,
   roster,
   settings,
+  turno1EfetivoId = '',
+  turno2EfetivoId = '',
 }) => {
+  const turno1EfetivoNorm = normalizeEfetivo(turno1EfetivoId);
+  const turno2EfetivoNorm = normalizeEfetivo(turno2EfetivoId);
+
   const escalanteLabel = useMemo(() => {
     const activeEscalantes = roster
       .filter((m) => isRosterMemberActive(m) && m.role === 'admin')
       .sort((a, b) => {
-        const antDiff = (Number(a.ant) || 999) - (Number(b.ant) || 999);
+        const antDiff = getSafeAnt(a.ant) - getSafeAnt(b.ant);
         if (antDiff !== 0) return antDiff;
         return a.nomeGuerra.localeCompare(b.nomeGuerra);
       });
@@ -37,25 +54,44 @@ export const PrintEtapasSheet: React.FC<PrintEtapasSheetProps> = ({
 
   const etapasRows = useMemo<EtapasMemberRow[]>(() => {
     const byId = new Map<string, RosterFull>();
+    const byEfetivoLeg = new Map<string, RosterFull>();
     const byLegenda = new Map<string, RosterFull>();
+
+    const prefer = (existing: RosterFull | undefined, candidate: RosterFull) =>
+      !existing ||
+      (isRosterMemberActive(candidate) && !isRosterMemberActive(existing));
 
     for (const m of roster) {
       byId.set(m.id, m);
       const leg = m.legenda.trim().toUpperCase();
       if (!leg) continue;
-      const existing = byLegenda.get(leg);
-      if (!existing || (isRosterMemberActive(m) && !isRosterMemberActive(existing))) {
+      if (prefer(byLegenda.get(leg), m)) {
         byLegenda.set(leg, m);
+      }
+      const ef = normalizeEfetivo(m.efetivo);
+      if (ef) {
+        const key = `${ef}::${leg}`;
+        if (prefer(byEfetivoLeg.get(key), m)) {
+          byEfetivoLeg.set(key, m);
+        }
       }
     }
 
     const daysByMemberId = new Map<string, Set<number>>();
     const resolvedMemberMap = new Map<string, RosterFull>();
 
-    const recordShift = (day: number, rawLegenda: string, rawMemberId?: string) => {
+    const recordShift = (
+      day: number,
+      rawLegenda: string,
+      rawMemberId: string | undefined,
+      efetivoNorm: string
+    ) => {
       const leg = (rawLegenda || '').trim().toUpperCase();
       const member =
         (rawMemberId ? byId.get(rawMemberId) : undefined) ||
+        (efetivoNorm && leg
+          ? byEfetivoLeg.get(`${efetivoNorm}::${leg}`)
+          : undefined) ||
         (leg ? byLegenda.get(leg) : undefined);
       if (!member) return;
 
@@ -67,10 +103,10 @@ export const PrintEtapasSheet: React.FC<PrintEtapasSheetProps> = ({
 
     for (const d of schedule.days) {
       if ((d.turno1 || '').trim() || d.turno1MemberId) {
-        recordShift(d.day, d.turno1, d.turno1MemberId);
+        recordShift(d.day, d.turno1, d.turno1MemberId, turno1EfetivoNorm);
       }
       if ((d.turno2 || '').trim() || d.turno2MemberId) {
-        recordShift(d.day, d.turno2, d.turno2MemberId);
+        recordShift(d.day, d.turno2, d.turno2MemberId, turno2EfetivoNorm);
       }
     }
 
@@ -83,14 +119,13 @@ export const PrintEtapasSheet: React.FC<PrintEtapasSheetProps> = ({
     }
 
     rows.sort((a, b) => {
-      const antDiff =
-        (Number(a.member.ant) || 999) - (Number(b.member.ant) || 999);
+      const antDiff = getSafeAnt(a.member.ant) - getSafeAnt(b.member.ant);
       if (antDiff !== 0) return antDiff;
       return a.member.nomeGuerra.localeCompare(b.member.nomeGuerra);
     });
 
     return rows;
-  }, [schedule.days, roster]);
+  }, [schedule.days, roster, turno1EfetivoNorm, turno2EfetivoNorm]);
 
   const dayNumbers = useMemo(
     () => Array.from({ length: schedule.daysInMonth }, (_, i) => i + 1),

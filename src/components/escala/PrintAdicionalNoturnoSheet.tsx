@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import type { GlobalSettings, MonthlySchedule, RosterFull } from '../../types/escala';
 import { MONTH_NAMES_PT } from '../../lib/scheduleEngine';
 
-export type NightShiftSignerKey = 'chTiop' | 'chSti' | 'chCtr' | 'chDt';
+export type NightShiftSignerKey = 'chTcst' | 'chTiop' | 'chSti' | 'chCtr' | 'chDt';
 
 interface PrintAdicionalNoturnoSheetProps {
   schedule: MonthlySchedule;
@@ -14,9 +14,10 @@ interface PrintAdicionalNoturnoSheetProps {
 }
 
 const SIGNER_ROLE_LABELS: Record<NightShiftSignerKey, string> = {
+  chTcst: 'Chefe da TCST',
   chTiop: 'Chefe da TIOP',
   chSti: 'Chefe da STI',
-  chCtr: 'Chefe do CTR',
+  chCtr: 'Chefe da CTR',
   chDt: 'Chefe da DT',
 };
 
@@ -137,6 +138,7 @@ export const PrintAdicionalNoturnoSheet: React.FC<
 
   const signerName = useMemo(() => {
     const map: Record<NightShiftSignerKey, string> = {
+      chTcst: settings.chTcst,
       chTiop: settings.chTiop,
       chSti: settings.chSti,
       chCtr: settings.chCtr,

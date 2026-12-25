@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Calendar,
   Check,
+  Info,
   Loader2,
   RotateCcw,
   X,
@@ -15,6 +16,11 @@ import type {
   PermutaType,
   RosterFull,
   UnavailabilityRecord,
+} from '../../types/escala';
+import {
+  DEFAULT_EFETIVO_TURNO1_ID,
+  DEFAULT_EFETIVO_TURNO2_ID,
+  normalizeEfetivo,
 } from '../../types/escala';
 import {
   addDaysIso,
@@ -31,22 +37,28 @@ interface PermutasViewProps {
   unavailabilities: UnavailabilityRecord[];
   permutas: PermutaRecord[];
   isAdmin: boolean;
-  isDutySupervisor: boolean;
   userUid: string;
   userLegenda: string;
-  userLabel: string;
+  userLabel?: string;
+  dualTeamMode?: boolean;
+  turno1Label?: string;
+  turno2Label?: string;
+  turno1EfetivoId?: string;
+  turno2EfetivoId?: string;
   onCreatePermuta: (payload: {
-    mode: 'request' | 'execute';
     type: PermutaType;
     requesterLegenda: string;
+    requesterMemberId?: string;
     fromMonthKey: string;
     fromDay: number;
     fromDate: string;
     targetLegenda: string;
+    targetMemberId?: string;
     toMonthKey: string;
     toDay: number;
     toDate: string;
     reason: string;
+    efetivo?: string;
   }) => Promise<string | null>;
   onAcceptPermuta: (item: PermutaRecord) => Promise<string | null>;
   onRejectPermuta: (item: PermutaRecord) => Promise<void>;
@@ -57,7 +69,9 @@ interface PermutasViewProps {
 }
 
 interface ShiftOption {
-  key: string; // YYYY-MM-DD|LEG
+  key: string; // YYYY-MM-DD|SLOT|LEG
+  slot: 1 | 2;
+  efetivoId: string;
   monthKey: string;
   year: number;
   month: number;
@@ -65,7 +79,18 @@ interface ShiftOption {
   isoDate: string;
   weekday: string;
   legenda: string;
+  memberId?: string;
   monthStatus: MonthlySchedule['status'];
+}
+
+interface SupervisorChoice {
+  key: string; // SLOT|LEG
+  slot: 1 | 2;
+  efetivoId: string;
+  legenda: string;
+  memberId?: string;
+  label: string;
+  ant: number;
 }
 
 const MONTH_SHORT_LOWER_PT = [
@@ -114,10 +139,13 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
   unavailabilities,
   permutas,
   isAdmin,
-  isDutySupervisor,
   userUid,
   userLegenda,
-  userLabel,
+  dualTeamMode = false,
+  turno1Label = 'IOP',
+  turno2Label = 'COM',
+  turno1EfetivoId = DEFAULT_EFETIVO_TURNO1_ID,
+  turno2EfetivoId = DEFAULT_EFETIVO_TURNO2_ID,
   onCreatePermuta,
   onAcceptPermuta,
   onRejectPermuta,
@@ -127,6 +155,8 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
   onSyncPermutaCalendar,
 }) => {
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
+  const t1EfNorm = normalizeEfetivo(turno1EfetivoId);
+  const t2EfNorm = normalizeEfetivo(turno2EfetivoId);
 
   const activeDutySupervisors = useMemo(
     () =>
@@ -135,6 +165,14 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         .sort((a, b) => a.ant - b.ant),
     [roster]
   );
+
+  const memberById = useMemo(() => {
+    const map = new Map<string, RosterFull>();
+    for (const m of roster) {
+      map.set(m.id, m);
+    }
+    return map;
+  }, [roster]);
 
   const memberByLeg = useMemo(() => {
     const map = new Map<string, RosterFull>();
@@ -145,11 +183,48 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     return map;
   }, [roster]);
 
-  const formatSupName = (leg: string, fallbackName?: string) => {
+  const memberByEfetivoAndLeg = useMemo(() => {
+    const map = new Map<string, RosterFull>();
+    for (const m of roster) {
+      const leg = m.legenda.trim().toUpperCase();
+      const ef = normalizeEfetivo(m.efetivo);
+      if (leg && ef) map.set(`${ef}::${leg}`, m);
+    }
+    return map;
+  }, [roster]);
+
+  const resolveMember = (
+    leg: string,
+    memberId?: string,
+    efetivoId?: string
+  ): RosterFull | undefined => {
+    if (memberId) {
+      const byId = memberById.get(memberId);
+      if (byId) return byId;
+    }
     const clean = leg.trim().toUpperCase();
-    const m = memberByLeg.get(clean);
+    const ef = normalizeEfetivo(efetivoId);
+    if (clean && ef) {
+      const byEf = memberByEfetivoAndLeg.get(`${ef}::${clean}`);
+      if (byEf) return byEf;
+    }
+    return memberByLeg.get(clean);
+  };
+
+  const formatSupName = (
+    leg: string,
+    fallbackName?: string,
+    memberId?: string,
+    efetivoId?: string
+  ) => {
+    const m = resolveMember(leg, memberId, efetivoId);
     if (m) return `${m.grad} ${m.nomeGuerra}`.trim();
-    return fallbackName || clean;
+    return fallbackName || leg.trim().toUpperCase();
+  };
+
+  const getTeamPrefix = (slot: 1 | 2) => {
+    if (!dualTeamMode) return '';
+    return `[${slot === 2 ? turno2Label : turno1Label}] `;
   };
 
   // All non-archived shifts from today onwards within the selected month
@@ -169,72 +244,98 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         const isoDate = formatIsoDate(m.year, m.month, row.day);
         if (isoDate < todayIso) continue;
         const weekday = getWeekdayShortPt(m.year, m.month, row.day);
-        const legs = Array.from(
-          new Set(
-            [row.turno1, row.turno2]
-              .map((v) => v.trim().toUpperCase())
-              .filter(Boolean)
-          )
-        );
-        for (const leg of legs) {
+
+        const slotEntries: Array<{
+          slot: 1 | 2;
+          efetivoId: string;
+          leg: string;
+          memberId?: string;
+        }> = [];
+
+        const leg1 = (row.turno1 || '').trim().toUpperCase();
+        if (leg1) {
+          slotEntries.push({
+            slot: 1,
+            efetivoId: dualTeamMode ? t1EfNorm : '',
+            leg: leg1,
+            memberId: row.turno1MemberId,
+          });
+        }
+        const leg2 = (row.turno2 || '').trim().toUpperCase();
+        if (leg2) {
+          slotEntries.push({
+            slot: 2,
+            efetivoId: dualTeamMode ? t2EfNorm : '',
+            leg: leg2,
+            memberId: row.turno2MemberId,
+          });
+        }
+
+        for (const entry of slotEntries) {
           list.push({
-            key: `${isoDate}|${leg}`,
+            key: `${isoDate}|${entry.slot}|${entry.leg}`,
+            slot: entry.slot,
+            efetivoId: entry.efetivoId,
             monthKey: m.monthKey,
             year: m.year,
             month: m.month,
             day: row.day,
             isoDate,
             weekday,
-            legenda: leg,
+            legenda: entry.leg,
+            memberId: entry.memberId,
             monthStatus: m.status,
           });
         }
       }
     }
     return list;
-  }, [months, selectedMonthKey, todayIso]);
+  }, [months, selectedMonthKey, todayIso, dualTeamMode, t1EfNorm, t2EfNorm]);
 
   // Supervisors who have at least one upcoming shift (today onwards)
-  const scheduledLegendasSet = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of allUpcomingShifts) {
-      set.add(s.legenda);
-    }
-    return set;
-  }, [allUpcomingShifts]);
-
   const scheduledSupervisors = useMemo(() => {
-    const list: Array<{ legenda: string; label: string; ant: number }> = [];
-    for (const leg of scheduledLegendasSet) {
-      const m = memberByLeg.get(leg);
-      list.push({
-        legenda: leg,
-        label: m ? `${leg} — ${m.grad} ${m.nomeGuerra}`.trim() : leg,
+    const map = new Map<string, SupervisorChoice>();
+    for (const s of allUpcomingShifts) {
+      const choiceKey = `${s.slot}|${s.legenda}`;
+      if (map.has(choiceKey)) continue;
+      const m = resolveMember(s.legenda, s.memberId, s.efetivoId);
+      const baseLabel = m
+        ? `${m.grad} ${m.nomeGuerra}`.trim() || s.legenda
+        : s.legenda;
+      map.set(choiceKey, {
+        key: choiceKey,
+        slot: s.slot,
+        efetivoId: s.efetivoId || normalizeEfetivo(m?.efetivo),
+        legenda: s.legenda,
+        memberId: m?.id || s.memberId,
+        label: `${getTeamPrefix(s.slot)}${baseLabel}`,
         ant: m?.ant ?? 999,
       });
     }
-    return list.sort((a, b) => a.ant - b.ant || a.legenda.localeCompare(b.legenda));
-  }, [scheduledLegendasSet, memberByLeg]);
+    return Array.from(map.values()).sort(
+      (a, b) =>
+        (dualTeamMode ? b.slot - a.slot : 0) ||
+        a.ant - b.ant ||
+        a.legenda.localeCompare(b.legenda)
+    );
+  }, [allUpcomingShifts, dualTeamMode, memberById, memberByLeg, memberByEfetivoAndLeg, turno1Label, turno2Label]);
 
   const myLeg = userLegenda.trim().toUpperCase();
-  const defaultAdminRequesterLeg = useMemo(() => {
-    if (myLeg && scheduledLegendasSet.has(myLeg)) return myLeg;
-    return scheduledSupervisors[0]?.legenda || '';
-  }, [myLeg, scheduledLegendasSet, scheduledSupervisors]);
 
-  const canToggleMode = isAdmin && isDutySupervisor;
-  const [formMode, setFormMode] = useState<'request' | 'execute'>(
-    isAdmin && !isDutySupervisor ? 'execute' : 'request'
-  );
-  const isExecuteMode =
-    isAdmin && (!isDutySupervisor || formMode === 'execute');
+  const defaultRequesterKey = useMemo(() => {
+    if (myLeg) {
+      const ownChoice = scheduledSupervisors.find((s) => s.legenda === myLeg);
+      if (ownChoice) return ownChoice.key;
+    }
+    return scheduledSupervisors[0]?.key || '';
+  }, [myLeg, scheduledSupervisors]);
 
   const [swapType, setSwapType] = useState<PermutaType>('casada');
-  const [adminRequesterLeg, setAdminRequesterLeg] = useState<string>(
-    defaultAdminRequesterLeg
+  const [selectedRequesterKey, setSelectedRequesterKey] = useState<string>(
+    defaultRequesterKey
   );
   const [fromShiftKey, setFromShiftKey] = useState<string>('');
-  const [targetLeg, setTargetLeg] = useState<string>('');
+  const [targetChoiceKey, setTargetChoiceKey] = useState<string>('');
   const [toShiftKey, setToShiftKey] = useState<string>('');
   const [reason, setReason] = useState<string>('');
 
@@ -258,92 +359,119 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
 
   useEffect(() => {
     setFromShiftKey('');
-    setTargetLeg('');
+    setTargetChoiceKey('');
     setToShiftKey('');
     setFormError(null);
     setFormFeedback(null);
   }, [selectedMonthKey]);
 
-  const effectiveRequesterLeg = isExecuteMode
-    ? adminRequesterLeg && scheduledLegendasSet.has(adminRequesterLeg)
-      ? adminRequesterLeg
-      : defaultAdminRequesterLeg
-    : myLeg;
+  const effectiveRequesterChoice = useMemo(() => {
+    return (
+      scheduledSupervisors.find((s) => s.key === selectedRequesterKey) ||
+      scheduledSupervisors.find((s) => s.key === defaultRequesterKey) ||
+      null
+    );
+  }, [scheduledSupervisors, selectedRequesterKey, defaultRequesterKey]);
 
-  // Days requester can leave
-  const requesterShifts = useMemo(
-    () => allUpcomingShifts.filter((s) => s.legenda === effectiveRequesterLeg),
-    [allUpcomingShifts, effectiveRequesterLeg]
-  );
+  // Days Substituído can leave
+  const requesterShifts = useMemo(() => {
+    if (!effectiveRequesterChoice) return [];
+    return allUpcomingShifts.filter(
+      (s) =>
+        s.slot === effectiveRequesterChoice.slot &&
+        s.legenda === effectiveRequesterChoice.legenda
+    );
+  }, [allUpcomingShifts, effectiveRequesterChoice]);
 
   const selectedFromShift = useMemo(
     () => requesterShifts.find((s) => s.key === fromShiftKey) || null,
     [requesterShifts, fromShiftKey]
   );
 
-  // Substituto options:
-  // - Troca casada: only supervisors (other than requester) who have upcoming shifts
-  //   in the SAME MONTH as the chosen "Sair de" date (and on a different date)
-  // - Troca simples: active duty supervisors (other than requester)
-  const substituteOptions = useMemo(() => {
+  // Substituto options (always within the same team/slot as Substituído)
+  const substituteOptions = useMemo((): SupervisorChoice[] => {
+    if (!effectiveRequesterChoice) return [];
     if (swapType === 'casada') {
       if (!selectedFromShift) return [];
-      const legsInSameMonth = new Set<string>();
+      const keysInSameMonth = new Set<string>();
       for (const s of allUpcomingShifts) {
         if (
+          s.slot === effectiveRequesterChoice.slot &&
           s.monthKey === selectedFromShift.monthKey &&
-          s.legenda !== effectiveRequesterLeg &&
+          s.legenda !== effectiveRequesterChoice.legenda &&
           s.isoDate !== selectedFromShift.isoDate
         ) {
-          legsInSameMonth.add(s.legenda);
+          keysInSameMonth.add(`${s.slot}|${s.legenda}`);
         }
       }
-      return scheduledSupervisors.filter((s) =>
-        legsInSameMonth.has(s.legenda)
-      );
+      return scheduledSupervisors.filter((s) => keysInSameMonth.has(s.key));
     }
+
+    const reqEf = effectiveRequesterChoice.efetivoId;
     return activeDutySupervisors
-      .filter((m) => m.legenda !== effectiveRequesterLeg)
-      .map((m) => ({
-        legenda: m.legenda,
-        label: `${m.legenda} — ${m.grad} ${m.nomeGuerra}`.trim(),
-        ant: m.ant,
-      }));
+      .filter((m) => {
+        const leg = m.legenda.trim().toUpperCase();
+        if (!leg || leg === effectiveRequesterChoice.legenda) return false;
+        if (dualTeamMode && reqEf) {
+          return normalizeEfetivo(m.efetivo) === reqEf;
+        }
+        return true;
+      })
+      .map((m) => {
+        const leg = m.legenda.trim().toUpperCase();
+        const displayName = `${m.grad} ${m.nomeGuerra}`.trim() || leg;
+        return {
+          key: `${effectiveRequesterChoice.slot}|${leg}`,
+          slot: effectiveRequesterChoice.slot,
+          efetivoId: normalizeEfetivo(m.efetivo) || reqEf,
+          legenda: leg,
+          memberId: m.id,
+          label: `${getTeamPrefix(effectiveRequesterChoice.slot)}${displayName}`,
+          ant: m.ant,
+        };
+      });
   }, [
     swapType,
     selectedFromShift,
     allUpcomingShifts,
     scheduledSupervisors,
     activeDutySupervisors,
-    effectiveRequesterLeg,
+    effectiveRequesterChoice,
+    dualTeamMode,
+    turno1Label,
+    turno2Label,
   ]);
 
-  const effectiveTargetLeg = substituteOptions.some(
-    (o) => o.legenda === targetLeg
-  )
-    ? targetLeg
-    : '';
+  const effectiveTargetChoice = useMemo(
+    () => substituteOptions.find((o) => o.key === targetChoiceKey) || null,
+    [substituteOptions, targetChoiceKey]
+  );
 
   // For troca casada: days where the chosen substitute is scheduled in the SAME MONTH
   const targetShifts = useMemo(() => {
-    if (swapType !== 'casada' || !effectiveTargetLeg || !selectedFromShift) {
+    if (
+      swapType !== 'casada' ||
+      !effectiveTargetChoice ||
+      !selectedFromShift
+    ) {
       return [];
     }
     return allUpcomingShifts.filter(
       (s) =>
-        s.legenda === effectiveTargetLeg &&
+        s.slot === effectiveTargetChoice.slot &&
+        s.legenda === effectiveTargetChoice.legenda &&
         s.monthKey === selectedFromShift.monthKey &&
         s.isoDate !== selectedFromShift.isoDate
     );
-  }, [swapType, effectiveTargetLeg, allUpcomingShifts, selectedFromShift]);
+  }, [swapType, effectiveTargetChoice, allUpcomingShifts, selectedFromShift]);
 
   const selectedToShift = useMemo(
     () => targetShifts.find((s) => s.key === toShiftKey) || null,
     [targetShifts, toShiftKey]
   );
 
-  // Map every scheduled date -> legendas for dobra check
-  const scheduledLegsByIso = useMemo(() => {
+  // Map every scheduled date -> slot|legenda keys for dobra check
+  const scheduledKeysByIso = useMemo(() => {
     const map = new Map<string, Set<string>>();
     for (const m of months) {
       for (const row of m.days) {
@@ -351,8 +479,8 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         const set = map.get(iso) || new Set<string>();
         const t1 = row.turno1.trim().toUpperCase();
         const t2 = row.turno2.trim().toUpperCase();
-        if (t1) set.add(t1);
-        if (t2) set.add(t2);
+        if (t1) set.add(`1|${t1}`);
+        if (t2) set.add(`2|${t2}`);
         if (set.size > 0) map.set(iso, set);
       }
     }
@@ -362,18 +490,31 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
   // Live conflict warnings (unavailability / dobra)
   const previewWarnings = useMemo(() => {
     const warnings: string[] = [];
-    if (!selectedFromShift || !effectiveTargetLeg) return warnings;
+    if (
+      !selectedFromShift ||
+      !effectiveRequesterChoice ||
+      !effectiveTargetChoice
+    ) {
+      return warnings;
+    }
 
     const checkPersonOnDate = (
-      leg: string,
+      person: SupervisorChoice,
       isoDate: string,
       ignoreIsoDate?: string
     ) => {
-      const name = formatSupName(leg);
+      const name = formatSupName(
+        person.legenda,
+        undefined,
+        person.memberId,
+        person.efetivoId
+      );
       const unav = unavailabilities.find(
         (u) =>
           isUnavailabilityActive(u) &&
-          u.legenda.trim().toUpperCase() === leg &&
+          ((person.memberId && u.memberId === person.memberId) ||
+            (!u.memberId &&
+              u.legenda.trim().toUpperCase() === person.legenda)) &&
           u.startDate <= isoDate &&
           u.endDate >= isoDate
       );
@@ -385,23 +526,55 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         );
       }
 
-      const prevIso = addDaysIso(isoDate, -1);
-      const nextIso = addDaysIso(isoDate, 1);
-      const hasPrev =
-        prevIso !== ignoreIsoDate &&
-        Boolean(scheduledLegsByIso.get(prevIso)?.has(leg));
-      const hasNext =
-        nextIso !== ignoreIsoDate &&
-        Boolean(scheduledLegsByIso.get(nextIso)?.has(leg));
-      if (hasPrev || hasNext) {
+      const prev1Iso = addDaysIso(isoDate, -1);
+      const next1Iso = addDaysIso(isoDate, 1);
+      const prev2Iso = addDaysIso(isoDate, -2);
+      const next2Iso = addDaysIso(isoDate, 2);
+      const personSlotKey = `${person.slot}|${person.legenda}`;
+
+      const dobraDates: string[] = [];
+      if (
+        prev1Iso !== ignoreIsoDate &&
+        scheduledKeysByIso.get(prev1Iso)?.has(personSlotKey)
+      ) {
+        dobraDates.push(formatDateShortBr(prev1Iso));
+      }
+      if (
+        next1Iso !== ignoreIsoDate &&
+        scheduledKeysByIso.get(next1Iso)?.has(personSlotKey)
+      ) {
+        dobraDates.push(formatDateShortBr(next1Iso));
+      }
+      if (dobraDates.length > 0) {
         warnings.push(
           `${name} ficará com serviço em dias consecutivos (dobra) em ${formatDateBr(
             isoDate
-          )}.`
+          )} (escalado em ${dobraDates.join(' e ')}).`
         );
       }
 
-      if (scheduledLegsByIso.get(isoDate)?.has(leg)) {
+      const shortRestDates: string[] = [];
+      if (
+        prev2Iso !== ignoreIsoDate &&
+        scheduledKeysByIso.get(prev2Iso)?.has(personSlotKey)
+      ) {
+        shortRestDates.push(formatDateShortBr(prev2Iso));
+      }
+      if (
+        next2Iso !== ignoreIsoDate &&
+        scheduledKeysByIso.get(next2Iso)?.has(personSlotKey)
+      ) {
+        shortRestDates.push(formatDateShortBr(next2Iso));
+      }
+      if (shortRestDates.length > 0) {
+        warnings.push(
+          `${name} ficará com folga inferior a 2 dias (intervalo de apenas 1 dia) em ${formatDateBr(
+            isoDate
+          )} (escalado em ${shortRestDates.join(' e ')}).`
+        );
+      }
+
+      if (scheduledKeysByIso.get(isoDate)?.has(personSlotKey)) {
         warnings.push(
           `${name} já está escalado em ${formatDateBr(isoDate)}.`
         );
@@ -409,14 +582,14 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     };
 
     checkPersonOnDate(
-      effectiveTargetLeg,
+      effectiveTargetChoice,
       selectedFromShift.isoDate,
       swapType === 'casada' ? selectedToShift?.isoDate : undefined
     );
 
     if (swapType === 'casada' && selectedToShift) {
       checkPersonOnDate(
-        effectiveRequesterLeg,
+        effectiveRequesterChoice,
         selectedToShift.isoDate,
         selectedFromShift.isoDate
       );
@@ -427,11 +600,77 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     selectedFromShift,
     selectedToShift,
     swapType,
-    effectiveTargetLeg,
-    effectiveRequesterLeg,
+    effectiveTargetChoice,
+    effectiveRequesterChoice,
     unavailabilities,
-    scheduledLegsByIso,
+    scheduledKeysByIso,
+    memberById,
     memberByLeg,
+    memberByEfetivoAndLeg,
+  ]);
+
+  // Live preview record for PermutaImpactStrip (Substituto perspective)
+  const previewPermuta = useMemo((): PermutaRecord | null => {
+    if (
+      !effectiveRequesterChoice ||
+      !selectedFromShift ||
+      !effectiveTargetChoice
+    ) {
+      return null;
+    }
+    if (swapType === 'casada' && !selectedToShift) {
+      return null;
+    }
+    return {
+      id: 'preview',
+      type: swapType,
+      efetivo: effectiveRequesterChoice.efetivoId || undefined,
+      requesterUid: userUid,
+      requesterEmail: '',
+      requesterName: formatSupName(
+        effectiveRequesterChoice.legenda,
+        undefined,
+        effectiveRequesterChoice.memberId,
+        effectiveRequesterChoice.efetivoId
+      ),
+      requesterLegenda: effectiveRequesterChoice.legenda,
+      requesterMemberId: effectiveRequesterChoice.memberId,
+      fromMonthKey: selectedFromShift.monthKey,
+      fromDay: selectedFromShift.day,
+      fromDate: selectedFromShift.isoDate,
+      targetLegenda: effectiveTargetChoice.legenda,
+      targetMemberId: effectiveTargetChoice.memberId,
+      targetName: formatSupName(
+        effectiveTargetChoice.legenda,
+        undefined,
+        effectiveTargetChoice.memberId,
+        effectiveTargetChoice.efetivoId
+      ),
+      targetEmail: '',
+      toMonthKey: swapType === 'casada' ? selectedToShift!.monthKey : '',
+      toDay: swapType === 'casada' ? selectedToShift!.day : 0,
+      toDate: swapType === 'casada' ? selectedToShift!.isoDate : '',
+      reason: '',
+      status: 'pending',
+      respondedByUid: '',
+      respondedByName: '',
+      respondedByRole: '',
+      responseNote: '',
+      calendarSyncStatus: 'not_needed',
+      calendarSyncNote: '',
+      createdAt: null,
+      updatedAt: null,
+    };
+  }, [
+    effectiveRequesterChoice,
+    selectedFromShift,
+    effectiveTargetChoice,
+    swapType,
+    selectedToShift,
+    userUid,
+    memberById,
+    memberByLeg,
+    memberByEfetivoAndLeg,
   ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -439,23 +678,19 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     setFormError(null);
     setFormFeedback(null);
 
-    if (!effectiveRequesterLeg) {
-      setFormError(
-        isExecuteMode
-          ? 'Nenhum supervisor substituído identificado.'
-          : 'Nenhum supervisor solicitante identificado.'
-      );
+    if (!effectiveRequesterChoice) {
+      setFormError('Selecione o supervisor substituído.');
       return;
     }
     if (!selectedFromShift) {
       setFormError('Selecione o dia em "Sair de".');
       return;
     }
-    if (!effectiveTargetLeg) {
+    if (!effectiveTargetChoice) {
       setFormError('Selecione o substituto.');
       return;
     }
-    if (effectiveTargetLeg === effectiveRequesterLeg) {
+    if (effectiveTargetChoice.legenda === effectiveRequesterChoice.legenda) {
       setFormError('Selecione outro supervisor como substituto.');
       return;
     }
@@ -478,34 +713,34 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
     setSubmitting(true);
     try {
       const msg = await onCreatePermuta({
-        mode: isExecuteMode ? 'execute' : 'request',
         type: swapType,
-        requesterLegenda: effectiveRequesterLeg,
+        requesterLegenda: effectiveRequesterChoice.legenda,
+        requesterMemberId: effectiveRequesterChoice.memberId,
         fromMonthKey: selectedFromShift.monthKey,
         fromDay: selectedFromShift.day,
         fromDate: selectedFromShift.isoDate,
-        targetLegenda: effectiveTargetLeg,
+        targetLegenda: effectiveTargetChoice.legenda,
+        targetMemberId: effectiveTargetChoice.memberId,
         toMonthKey: swapType === 'casada' ? selectedToShift!.monthKey : '',
         toDay: swapType === 'casada' ? selectedToShift!.day : 0,
         toDate: swapType === 'casada' ? selectedToShift!.isoDate : '',
         reason,
+        efetivo: effectiveRequesterChoice.efetivoId || undefined,
       });
 
       setFromShiftKey('');
-      setTargetLeg('');
+      setTargetChoiceKey('');
       setToShiftKey('');
       setReason('');
       setFormFeedback({
         type: msg && msg.includes('pendente') ? 'warning' : 'success',
         text:
           msg ||
-          (isExecuteMode
-            ? 'Permuta efetivada e escala atualizada! Os envolvidos receberão o aviso de ciência.'
-            : 'Solicitação de permuta registrada! Ela já aparece na Home do substituto para aceite.'),
+          'Solicitação de permuta enviada! Ela já aparece na Home do administrador e do escalante para aprovação.',
       });
     } catch (err: unknown) {
       setFormError(
-        err instanceof Error ? err.message : 'Erro ao registrar permuta.'
+        err instanceof Error ? err.message : 'Erro ao solicitar permuta.'
       );
     } finally {
       setSubmitting(false);
@@ -523,13 +758,13 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         const msg = await onAcceptPermuta(item);
         setActionNotice({
           type: msg && msg.includes('pendente') ? 'warning' : 'success',
-          text: msg || 'Permuta aceita e escala atualizada com sucesso.',
+          text: msg || 'Permuta aprovada e escala atualizada com sucesso.',
         });
       } else if (action === 'reject') {
         await onRejectPermuta(item);
         setActionNotice({
           type: 'success',
-          text: 'Solicitação de permuta recusada.',
+          text: 'Solicitação de permuta recusada. Os envolvidos foram notificados.',
         });
       } else if (action === 'cancel') {
         await onCancelPermuta(item);
@@ -590,82 +825,32 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
       if (onlyMine) {
         const involvesMe =
           item.requesterUid === userUid ||
+          item.solicitanteUid === userUid ||
           (myLeg !== '' &&
-            (item.requesterLegenda === myLeg || item.targetLegenda === myLeg));
+            (item.requesterLegenda === myLeg ||
+              item.targetLegenda === myLeg ||
+              item.solicitanteLegenda === myLeg));
         if (!involvesMe) return false;
       }
       return true;
     });
   }, [permutas, statusFilter, onlyMine, userUid, myLeg]);
 
-  const canUseForm = isExecuteMode
-    ? scheduledSupervisors.length > 0
-    : Boolean(myLeg);
+  const canUseForm = scheduledSupervisors.length > 0;
 
   return (
     <div className="space-y-6">
       {/* Formulário */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <ArrowLeftRight
-                className="w-4 h-4 text-teal-700 shrink-0"
-                aria-hidden="true"
-              />
-              <h2 className="text-sm font-semibold text-slate-900">
-                {isExecuteMode ? 'Efetuar permuta' : 'Solicitar permuta'}
-              </h2>
-            </div>
-
-            {canToggleMode && (
-              <div
-                className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200/70"
-                role="tablist"
-                aria-label="Modo de atuação"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={!isExecuteMode}
-                  onClick={() => {
-                    setFormMode('request');
-                    setFromShiftKey('');
-                    setTargetLeg('');
-                    setToShiftKey('');
-                    setFormError(null);
-                    setFormFeedback(null);
-                  }}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
-                    !isExecuteMode
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Supervisor (solicitar)
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isExecuteMode}
-                  onClick={() => {
-                    setFormMode('execute');
-                    setFromShiftKey('');
-                    setTargetLeg('');
-                    setToShiftKey('');
-                    setFormError(null);
-                    setFormFeedback(null);
-                  }}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
-                    isExecuteMode
-                      ? 'bg-teal-700 text-white shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Escalante (efetuar)
-                </button>
-              </div>
-            )}
+          <div className="flex items-center gap-2">
+            <ArrowLeftRight
+              className="w-4 h-4 text-teal-700 shrink-0"
+              aria-hidden="true"
+            />
+            <h2 className="text-sm font-semibold text-slate-900">
+              Solicitar permuta
+            </h2>
           </div>
 
           <div
@@ -679,7 +864,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
               aria-selected={swapType === 'casada'}
               onClick={() => {
                 setSwapType('casada');
-                setTargetLeg('');
+                setTargetChoiceKey('');
                 setToShiftKey('');
                 setFormError(null);
                 setFormFeedback(null);
@@ -698,7 +883,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
               aria-selected={swapType === 'simples'}
               onClick={() => {
                 setSwapType('simples');
-                setTargetLeg('');
+                setTargetChoiceKey('');
                 setToShiftKey('');
                 setFormError(null);
                 setFormFeedback(null);
@@ -715,11 +900,22 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
+          {/* Aviso obrigatório da chefia */}
+          <div className="rounded-lg border border-sky-200 bg-sky-50/80 px-3.5 py-2.5 text-sky-900 flex items-start gap-2">
+            <Info
+              className="w-4 h-4 text-sky-700 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <p className="leading-relaxed">
+              Ao solicitar uma permuta, a chefia entende que as partes
+              envolvidas estão cientes e de acordo com a situação.
+            </p>
+          </div>
+
           {!canUseForm ? (
             <p className="text-slate-500">
-              {isExecuteMode
-                ? 'Nenhum serviço futuro encontrado no mês selecionado para efetuar permutas.'
-                : 'Sua conta não possui legenda de supervisor de serviço vinculada para solicitar permutas.'}
+              Nenhum serviço futuro encontrado no mês selecionado para solicitar
+              permutas.
             </p>
           ) : (
             <>
@@ -728,34 +924,27 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                   swapType === 'casada' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
                 } gap-4`}
               >
-                {/* Solicitante / Substituído */}
+                {/* Substituído */}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">
-                    {isExecuteMode ? 'Substituído' : 'Solicitante'}
+                    Substituído (sai)
                   </label>
-                  {isExecuteMode ? (
-                    <select
-                      value={effectiveRequesterLeg}
-                      onChange={(e) => {
-                        setAdminRequesterLeg(e.target.value);
-                        setFromShiftKey('');
-                        setTargetLeg('');
-                        setToShiftKey('');
-                      }}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-800"
-                    >
-                      {scheduledSupervisors.map((s) => (
-                        <option key={s.legenda} value={s.legenda}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <div className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 font-medium">
-                      {effectiveRequesterLeg} —{' '}
-                      {formatSupName(effectiveRequesterLeg, userLabel)}
-                    </div>
-                  )}
+                  <select
+                    value={effectiveRequesterChoice?.key || ''}
+                    onChange={(e) => {
+                      setSelectedRequesterKey(e.target.value);
+                      setFromShiftKey('');
+                      setTargetChoiceKey('');
+                      setToShiftKey('');
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-800"
+                  >
+                    {scheduledSupervisors.map((s) => (
+                      <option key={s.key} value={s.key}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 {/* Sair de */}
@@ -779,7 +968,8 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                         setToShiftKey('');
                       } else if (
                         selectedToShift &&
-                        nextKey.startsWith(selectedToShift.isoDate)
+                        nextShift &&
+                        nextShift.isoDate === selectedToShift.isoDate
                       ) {
                         setToShiftKey('');
                       }
@@ -803,12 +993,12 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                 {/* Substituto */}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">
-                    Substituto
+                    Substituto (entra)
                   </label>
                   <select
-                    value={effectiveTargetLeg}
+                    value={effectiveTargetChoice?.key || ''}
                     onChange={(e) => {
-                      setTargetLeg(e.target.value);
+                      setTargetChoiceKey(e.target.value);
                       setToShiftKey('');
                     }}
                     disabled={swapType === 'casada' && !selectedFromShift}
@@ -825,7 +1015,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                         : 'Selecione o substituto...'}
                     </option>
                     {substituteOptions.map((o) => (
-                      <option key={o.legenda} value={o.legenda}>
+                      <option key={o.key} value={o.key}>
                         {o.label}
                       </option>
                     ))}
@@ -841,14 +1031,14 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                     <select
                       value={toShiftKey}
                       onChange={(e) => setToShiftKey(e.target.value)}
-                      disabled={!selectedFromShift || !effectiveTargetLeg}
+                      disabled={!selectedFromShift || !effectiveTargetChoice}
                       required
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-800 font-mono disabled:bg-slate-50 disabled:text-slate-400"
                     >
                       <option value="">
                         {!selectedFromShift
                           ? 'Escolha "Sair de"...'
-                          : !effectiveTargetLeg
+                          : !effectiveTargetChoice
                           ? 'Escolha o substituto...'
                           : targetShifts.length === 0
                           ? 'Sem serviços neste mês'
@@ -863,6 +1053,17 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {previewPermuta && effectiveTargetChoice && (
+                <PermutaImpactStrip
+                  permuta={previewPermuta}
+                  viewerLegenda={effectiveTargetChoice.legenda}
+                  months={months}
+                  mode="preview"
+                  slot={effectiveTargetChoice.slot}
+                  subjectName={previewPermuta.targetName}
+                />
+              )}
 
               <div>
                 <label className="block font-medium text-slate-700 mb-1">
@@ -912,9 +1113,8 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-[11px] text-slate-500">
-                  {isExecuteMode
-                    ? 'Aplica a troca imediatamente na escala e solicita Ciente na Home dos envolvidos.'
-                    : 'Envia a solicitação para aceite na Home do substituto.'}
+                  Envia a solicitação para aprovação do administrador e do
+                  escalante na Home.
                 </p>
                 <button
                   type="submit"
@@ -923,14 +1123,10 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                 >
                   {submitting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : isExecuteMode ? (
-                    <Check className="w-3.5 h-3.5" />
                   ) : (
                     <ArrowLeftRight className="w-3.5 h-3.5" />
                   )}
-                  <span>
-                    {isExecuteMode ? 'Efetuar permuta' : 'Solicitar permuta'}
-                  </span>
+                  <span>Solicitar permuta</span>
                 </button>
               </div>
             </>
@@ -964,7 +1160,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
               >
                 <option value="all">Todos os status</option>
                 <option value="pending">Pendentes</option>
-                <option value="approved">Aceitas / Executadas</option>
+                <option value="approved">Aprovadas</option>
                 <option value="closed">Recusadas / Canceladas</option>
               </select>
 
@@ -1003,42 +1199,35 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
           <div className="divide-y divide-slate-200/80">
             {filteredPermutas.map((item, idx) => {
               const isBusy = busyId === item.id;
-              const isTarget = myLeg !== '' && item.targetLegenda === myLeg;
-              const isRequester =
-                item.requesterUid === userUid ||
-                (myLeg !== '' && item.requesterLegenda === myLeg);
+              const isSolicitante =
+                item.solicitanteUid === userUid ||
+                item.requesterUid === userUid;
 
-              const canAcceptOrReject =
-                item.status === 'pending' && (isTarget || isAdmin);
+              const canApproveOrReject = item.status === 'pending' && isAdmin;
               const canCancel =
-                item.status === 'pending' && (isRequester || isAdmin);
+                item.status === 'pending' && isSolicitante && !isAdmin;
               const needsCalendarAction =
                 item.status === 'approved' &&
                 (item.calendarSyncStatus === 'pending' ||
                   item.calendarSyncStatus === 'failed') &&
-                (isAdmin || item.respondedByUid === userUid);
-
-              const isDirectAdminExec =
-                item.status === 'approved' &&
-                item.respondedByRole === 'admin' &&
-                item.respondedByUid === item.requesterUid;
+                isAdmin;
 
               const ackLegs = item.acknowledgedByLegendas || [];
-              const needsMyCiente =
-                item.status === 'approved' &&
-                item.respondedByRole === 'admin' &&
+              const involvesMeByLeg =
                 myLeg !== '' &&
                 (item.requesterLegenda === myLeg ||
-                  item.targetLegenda === myLeg) &&
+                  item.targetLegenda === myLeg ||
+                  item.solicitanteLegenda === myLeg);
+              const needsMyCiente =
+                (item.status === 'approved' || item.status === 'rejected') &&
+                involvesMeByLeg &&
                 !ackLegs.includes(myLeg);
 
               const statusLabel =
                 item.status === 'pending'
                   ? 'Pendente'
                   : item.status === 'approved'
-                  ? isDirectAdminExec
-                    ? 'Executada'
-                    : 'Aceita'
+                  ? 'Aprovada'
                   : item.status === 'rejected'
                   ? 'Recusada'
                   : 'Cancelada';
@@ -1053,12 +1242,18 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
 
               const reqLabel = formatSupName(
                 item.requesterLegenda,
-                item.requesterName
+                item.requesterName,
+                item.requesterMemberId,
+                item.efetivo
               );
               const tgtLabel = formatSupName(
                 item.targetLegenda,
-                item.targetName
+                item.targetName,
+                item.targetMemberId,
+                item.efetivo
               );
+              const solicitanteLabel =
+                item.solicitanteName || reqLabel || item.requesterLegenda;
 
               return (
                 <div
@@ -1107,16 +1302,22 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                        <span>
+                          Solicitante:{' '}
+                          <strong className="font-medium text-slate-700">
+                            {solicitanteLabel}
+                          </strong>
+                        </span>
                         {item.reason && (
-                          <span className="text-slate-600">{item.reason}</span>
+                          <span className="text-slate-600">
+                            · {item.reason}
+                          </span>
                         )}
                         {item.respondedByName && item.status !== 'pending' && (
                           <span>
-                            {item.reason ? '· ' : ''}
+                            ·{' '}
                             {item.status === 'approved'
-                              ? isDirectAdminExec
-                                ? 'Executada'
-                                : 'Aceita'
+                              ? 'Aprovada'
                               : item.status === 'rejected'
                               ? 'Recusada'
                               : 'Cancelada'}{' '}
@@ -1124,13 +1325,10 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                             <strong className="font-medium text-slate-700">
                               {item.respondedByName}
                             </strong>
-                            {item.respondedByRole === 'admin'
-                              ? ' (Escalante/Admin)'
-                              : ''}
                           </span>
                         )}
-                        {item.status === 'approved' &&
-                          item.respondedByRole === 'admin' &&
+                        {(item.status === 'approved' ||
+                          item.status === 'rejected') &&
                           ackLegs.length > 0 && (
                             <span className="text-teal-700 font-medium">
                               · Ciente: {ackLegs.join(', ')}
@@ -1156,7 +1354,9 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <span className={`text-xs font-semibold mr-1 ${statusClass}`}>
+                      <span
+                        className={`text-xs font-semibold mr-1 ${statusClass}`}
+                      >
                         {statusLabel}
                       </span>
 
@@ -1165,7 +1365,11 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleAction(item, 'ack')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer disabled:opacity-50 ${
+                            item.status === 'rejected'
+                              ? 'bg-rose-600 hover:bg-rose-700'
+                              : 'bg-teal-700 hover:bg-teal-800'
+                          }`}
                         >
                           {isBusy ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1176,7 +1380,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                         </button>
                       )}
 
-                      {canAcceptOrReject && (
+                      {canApproveOrReject && (
                         <>
                           <button
                             type="button"
@@ -1189,7 +1393,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                             ) : (
                               <Check className="w-3.5 h-3.5" />
                             )}
-                            <span>Aceitar</span>
+                            <span>Aprovar</span>
                           </button>
                           <button
                             type="button"
@@ -1203,7 +1407,7 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                         </>
                       )}
 
-                      {canCancel && !canAcceptOrReject && (
+                      {canCancel && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -1235,8 +1439,9 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                         </button>
                       )}
 
-                      {isAdmin && item.status === 'approved' && (
-                        confirmUndoId === item.id ? (
+                      {isAdmin &&
+                        item.status === 'approved' &&
+                        (confirmUndoId === item.id ? (
                           <div className="inline-flex items-center gap-1.5 pl-2 border-l border-slate-200">
                             <span className="text-[11px] font-medium text-rose-700">
                               Desfazer troca?
@@ -1274,21 +1479,21 @@ export const PermutasView: React.FC<PermutasViewProps> = ({
                             <RotateCcw className="w-3.5 h-3.5" />
                             <span>Desfazer</span>
                           </button>
-                        )
-                      )}
+                        ))}
                     </div>
                   </div>
 
-                  {item.status === 'pending' && isTarget && myLeg && (
+                  {item.status === 'pending' && isAdmin && (
                     <PermutaImpactStrip
                       permuta={item}
-                      viewerLegenda={myLeg}
+                      viewerLegenda={item.targetLegenda}
                       months={months}
                       mode="preview"
+                      subjectName={tgtLabel}
                     />
                   )}
 
-                  {needsMyCiente && myLeg && (
+                  {needsMyCiente && item.status === 'approved' && myLeg && (
                     <PermutaImpactStrip
                       permuta={item}
                       viewerLegenda={myLeg}

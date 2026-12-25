@@ -1,6 +1,5 @@
 import type {
   CellConflict,
-  CrtecMapEntry,
   DayScheduleRow,
   GlobalSettings,
   MemberMonthQuota,
@@ -14,6 +13,10 @@ import type {
   Service24hConfig,
   UnavailabilityReason,
   UnavailabilityRecord,
+} from '../types/escala';
+import {
+  DEFAULT_EFETIVO_TURNO1_ID,
+  normalizeEfetivo,
 } from '../types/escala';
 
 export type ScheduleDisplayStatus = 'open' | 'draft' | 'published' | 'archived';
@@ -41,7 +44,7 @@ export function getScheduleDisplayStatus(
     return { status: 'archived', label: 'Arquivada', shortLabel: 'Arq.' };
   }
   const hasSavedAssignment = (schedule.days || []).some(
-    (d) => (d.turno1 || '').trim() !== ''
+    (d) => (d.turno1 || '').trim() !== '' || (d.turno2 || '').trim() !== ''
   );
   if (!hasSavedAssignment) {
     return { status: 'open', label: 'Aberta', shortLabel: 'Aber.' };
@@ -442,12 +445,17 @@ export function getSlotConflicts(
   unavailabilities: UnavailabilityRecord[] = [],
   year?: number,
   month?: number,
-  minRestShifts: number = 2
+  minRestShifts: number = 2,
+  memberIdOverride?: string
 ): CellConflict[] {
   const currentDay = days[dayIndex];
   if (!currentDay) return [];
   const legenda = (currentDay[slot] || '').trim().toUpperCase();
   if (!legenda) return [];
+  const slotMemberId =
+    memberIdOverride ||
+    (slot === 'turno1' ? currentDay.turno1MemberId : currentDay.turno2MemberId) ||
+    undefined;
 
   const conflicts: CellConflict[] = [];
 
@@ -466,8 +474,8 @@ export function getSlotConflicts(
       labelDay = `dia ${neighbor.day} (mês anterior)`;
     }
     if (!neighbor) return;
-    const t1 = (neighbor.turno1 || '').trim().toUpperCase();
-    if (t1 === legenda) {
+    const neighborLeg = (neighbor[slot] || '').trim().toUpperCase();
+    if (neighborLeg === legenda) {
       conflicts.push({
         severity: 'dobra',
         label: 'Dobra / Folga curta',
@@ -486,7 +494,12 @@ export function getSlotConflicts(
   // Indisponibilidade (lançamentos ativos + véspera de Férias, Curso ou Missão)
   if (year && month) {
     const iso = formatIsoDate(year, month, currentDay.day);
-    const dutyCheck = isBlockedForDutyOnDate(iso, legenda, unavailabilities);
+    const dutyCheck = isBlockedForDutyOnDate(
+      iso,
+      legenda,
+      unavailabilities,
+      slotMemberId
+    );
     if (dutyCheck.blocked && dutyCheck.record) {
       if (dutyCheck.isEveBlock) {
         const [, mm, dd] = dutyCheck.record.startDate.split('-');
@@ -515,18 +528,32 @@ export function getSlotConflicts(
 export function computeMemberStats(
   schedule: MonthlySchedule,
   roster: RosterMember[],
-  settings: GlobalSettings
+  settings: GlobalSettings,
+  options?: {
+    dualTeamMode?: boolean;
+    turno2EfetivoId?: string;
+  }
 ): MemberMonthStats[] {
   const activeRoster = roster.filter(
     (m) => m.active && m.sup !== false && m.legenda.trim() !== ''
   );
-  const quotasByLeg = new Map<string, MemberMonthQuota>();
+  const quotasByMemberId = new Map<string, MemberMonthQuota>();
+  const legacyQuotasByLeg = new Map<string, MemberMonthQuota>();
   for (const q of schedule.quotas) {
-    quotasByLeg.set(q.legenda.toUpperCase(), q);
+    if (q.memberId) {
+      quotasByMemberId.set(q.memberId, q);
+    } else {
+      legacyQuotasByLeg.set(q.legenda.toUpperCase(), q);
+    }
   }
+
+  const dualTeamMode = Boolean(options?.dualTeamMode);
+  const turno2EfetivoId = options?.turno2EfetivoId || 'efetivo_2';
 
   return activeRoster.map((member) => {
     const leg = member.legenda.toUpperCase();
+    const memberEfetivo = normalizeEfetivo(member.efetivo);
+    const useTurno2 = dualTeamMode && memberEfetivo === turno2EfetivoId;
     let scheduledShifts = 0;
     let saturdays = 0;
     let sundays = 0;
@@ -536,10 +563,15 @@ export function computeMemberStats(
 
     for (const d of schedule.days) {
       const wd = getWeekdayNumber(schedule.year, schedule.month, d.day);
-      const t1Match =
-        leg !== '' && (d.turno1 || '').trim().toUpperCase() === leg;
+      const slotLeg = (useTurno2 ? d.turno2 : d.turno1 || '')
+        .trim()
+        .toUpperCase();
+      const slotMemberId = useTurno2 ? d.turno2MemberId : d.turno1MemberId;
+      const isMatch = slotMemberId
+        ? slotMemberId === member.id
+        : leg !== '' && slotLeg === leg;
 
-      if (t1Match) {
+      if (isMatch) {
         scheduledShifts += 1;
         serviceDays.push(d.day);
         if (wd === 7) saturdays += 1;
@@ -555,12 +587,16 @@ export function computeMemberStats(
       }
     }
 
-    const q = quotasByLeg.get(leg);
+    const q =
+      quotasByMemberId.get(member.id) ||
+      (!useTurno2 ? legacyQuotasByLeg.get(leg) : undefined);
     const targetShifts = q?.targetShifts ?? 0;
     const balance = scheduledShifts - targetShifts;
     const totalHours = Math.round(scheduledShifts * settings.chTurno);
 
     return {
+      memberId: member.id,
+      efetivo: memberEfetivo,
       legenda: member.legenda,
       nomeGuerra: member.nomeGuerra,
       grad: member.grad,
@@ -583,92 +619,12 @@ export function computeMemberStats(
   });
 }
 
-export function applyCrtecMapping(
-  text: string,
-  crtecMap: CrtecMapEntry[],
-  _roster: RosterMember[] = []
-): string {
-  if (!text.trim()) return '';
-  const mapLookup = new Map<string, string>();
-  for (const entry of crtecMap) {
-    if (entry.tiop && entry.crtec) {
-      mapLookup.set(entry.tiop.toUpperCase(), entry.crtec.toUpperCase());
-    }
-  }
-
-  const tokens = parseLegendaTokens(text);
-  return tokens
-    .map((tok) => mapLookup.get(tok.toUpperCase()) || tok)
-    .join(' ');
-}
-
-export interface CrtecRow {
-  day: number;
-  weekdayPt: string;
-  turnoCrtec: string;
-  indCrtec: string;
-}
-
-export function buildCrtecRows(
-  schedule: MonthlySchedule,
-  settings: GlobalSettings,
-  roster: RosterMember[],
-  unavailabilities: UnavailabilityRecord[] = []
-): CrtecRow[] {
-  return schedule.days.map((d) => {
-    const computedInd = getDayUnavailabilities(
-      schedule.year,
-      schedule.month,
-      d.day,
-      unavailabilities
-    ).text;
-    return {
-      day: d.day,
-      weekdayPt: getWeekdayLowerPt(schedule.year, schedule.month, d.day),
-      turnoCrtec: applyCrtecMapping(d.turno1, settings.crtecMap, roster),
-      indCrtec: applyCrtecMapping(computedInd, settings.crtecMap, roster),
-    };
-  });
-}
-
-export function buildCrtecTsv(
-  rows: CrtecRow[],
-  stats: MemberMonthStats[],
-  settings: GlobalSettings
-): string {
-  // Mirrors CRTEC!E5:O35 copy-ready block for single-shift schedule
-  const lines: string[] = [];
-  rows.forEach((r, idx) => {
-    const stat = stats[idx];
-    const restrTranslated = stat?.restrictionNote
-      ? stat.restrictionNote.replace(/S/g, 'N').replace(/G/g, 'U')
-      : '';
-    const legTranslated = stat
-      ? applyCrtecMapping(stat.legenda, settings.crtecMap, [])
-      : '';
-    lines.push(
-      [
-        r.day,
-        r.weekdayPt,
-        r.turnoCrtec,
-        '',
-        '',
-        '',
-        '',
-        r.indCrtec,
-        '',
-        legTranslated,
-        restrTranslated,
-      ].join('\t')
-    );
-  });
-  return lines.join('\n');
-}
-
 export interface AgendaEventDraft {
   id: string;
   day: number;
   slot: 'Dia inteiro';
+  turnoSlot?: 1 | 2;
+  teamLabel?: string;
   legenda: string;
   summary: string;
   attendeeEmail: string;
@@ -677,48 +633,155 @@ export interface AgendaEventDraft {
   displayDateTime: string;
 }
 
+export interface BuildAgendaEventsOptions {
+  sourceMode?: 'turno1' | 'turno2' | 'projected_turno2' | 'dual';
+  turno1Label?: string;
+  turno2Label?: string;
+  turno1EfetivoId?: string;
+  turno2EfetivoId?: string;
+}
+
 export function buildAgendaEvents(
   schedule: MonthlySchedule,
   roster: RosterFull[],
-  _settings: GlobalSettings
+  _settings: GlobalSettings,
+  options?: BuildAgendaEventsOptions
 ): AgendaEventDraft[] {
-  const memberByLeg = new Map<string, RosterFull>();
+  const sourceMode = options?.sourceMode || 'turno1';
+  const turno1Label = options?.turno1Label || 'IOP';
+  const turno2Label = options?.turno2Label || 'COM';
+  const turno1EfetivoNorm = options?.turno1EfetivoId
+    ? normalizeEfetivo(options.turno1EfetivoId)
+    : '';
+  const turno2EfetivoNorm = options?.turno2EfetivoId
+    ? normalizeEfetivo(options.turno2EfetivoId)
+    : '';
+
+  const memberById = new Map<string, RosterFull>();
+  for (const m of roster) {
+    if (m.id) memberById.set(m.id, m);
+  }
+
+  const pickBetter = (prev: RosterFull | undefined, next: RosterFull) =>
+    !prev || (!prev.active && next.active) || (prev.excluso && !next.excluso);
+
+  const memberByLegGlobal = new Map<string, RosterFull>();
+  const memberByLegEfetivo = new Map<string, RosterFull>();
   for (const m of roster) {
     const leg = m.legenda.trim().toUpperCase();
     if (!leg) continue;
-    const prev = memberByLeg.get(leg);
-    if (!prev || (!prev.active && m.active) || (prev.excluso && !m.excluso)) {
-      memberByLeg.set(leg, m);
+    if (pickBetter(memberByLegGlobal.get(leg), m)) {
+      memberByLegGlobal.set(leg, m);
+    }
+    const ef = normalizeEfetivo(m.efetivo);
+    if (ef) {
+      const key = `${ef}::${leg}`;
+      if (pickBetter(memberByLegEfetivo.get(key), m)) {
+        memberByLegEfetivo.set(key, m);
+      }
     }
   }
 
+  const resolveMember = (
+    leg: string,
+    memberId: string | undefined,
+    efetivoNorm: string
+  ): RosterFull | undefined => {
+    if (memberId) {
+      const byId = memberById.get(memberId);
+      if (byId) return byId;
+    }
+    if (efetivoNorm) {
+      const byEf = memberByLegEfetivo.get(`${efetivoNorm}::${leg}`);
+      if (byEf) return byEf;
+    }
+    return memberByLegGlobal.get(leg);
+  };
+
   const events: AgendaEventDraft[] = [];
 
-  for (const d of schedule.days) {
-    const leg = (d.turno1 || '').trim().toUpperCase();
-    if (!leg) continue;
+  const pushDayEvent = (
+    dayNum: number,
+    rawLeg: string | undefined,
+    memberId: string | undefined,
+    emittedSlot: 1 | 2,
+    teamLabel: string,
+    efetivoNorm: string
+  ) => {
+    const leg = (rawLeg || '').trim().toUpperCase();
+    if (!leg) return;
 
-    const member = memberByLeg.get(leg);
+    const member = resolveMember(leg, memberId, efetivoNorm);
     const summary = member
       ? `${member.grad} ${member.nomeGuerra}`.trim()
       : leg;
 
-    const startDate = formatIsoDate(schedule.year, schedule.month, d.day);
+    const startDate = formatIsoDate(schedule.year, schedule.month, dayNum);
     const endDate = addDaysIso(startDate, 1);
 
     events.push({
-      id: `${schedule.monthKey}-d${d.day}-turno1`,
-      day: d.day,
+      id: `${schedule.monthKey}-d${dayNum}-turno${emittedSlot}`,
+      day: dayNum,
       slot: 'Dia inteiro',
+      turnoSlot: emittedSlot,
+      teamLabel,
       legenda: leg,
       summary,
       attendeeEmail: member?.email || '',
       startDate,
       endDate,
-      displayDateTime: `${String(d.day).padStart(2, '0')}/${String(
+      displayDateTime: `${String(dayNum).padStart(2, '0')}/${String(
         schedule.month
       ).padStart(2, '0')}/${schedule.year}`,
     });
+  };
+
+  for (const d of schedule.days) {
+    if (sourceMode === 'dual') {
+      pushDayEvent(
+        d.day,
+        d.turno1,
+        d.turno1MemberId,
+        1,
+        turno1Label,
+        turno1EfetivoNorm
+      );
+      pushDayEvent(
+        d.day,
+        d.turno2,
+        d.turno2MemberId,
+        2,
+        turno2Label,
+        turno2EfetivoNorm
+      );
+    } else if (sourceMode === 'turno2') {
+      pushDayEvent(
+        d.day,
+        d.turno2,
+        d.turno2MemberId,
+        2,
+        turno2Label,
+        turno2EfetivoNorm
+      );
+    } else if (sourceMode === 'projected_turno2') {
+      pushDayEvent(
+        d.day,
+        d.turno1,
+        d.turno1MemberId,
+        2,
+        turno2Label,
+        turno2EfetivoNorm
+      );
+    } else {
+      pushDayEvent(
+        d.day,
+        d.turno1,
+        d.turno1MemberId,
+        1,
+        turno1Label,
+        turno1EfetivoNorm
+      );
+    }
   }
 
   return events;
@@ -770,12 +833,7 @@ export function sanitizeRosterSnapshot(roster: RosterMember[]): RosterMember[] {
       sup: m.sup !== false,
       fixo: m.fixo !== false,
       excluso: Boolean(m.excluso),
-      efetivo:
-        m.efetivo === 'tel'
-          ? ('tel' as const)
-          : m.efetivo === ''
-          ? ('' as const)
-          : ('iop' as const),
+      efetivo: normalizeEfetivo(m.efetivo, DEFAULT_EFETIVO_TURNO1_ID),
     }))
     .sort((a, b) => a.ant - b.ant);
 }
@@ -805,6 +863,9 @@ export function applyPatchToRosterMember<T extends RosterMember>(
   }
   if (patch.crtecCode !== undefined) {
     next.crtecCode = patch.crtecCode.trim().slice(0, 10);
+  }
+  if (patch.efetivo !== undefined) {
+    next.efetivo = normalizeEfetivo(patch.efetivo);
   }
   return next;
 }
@@ -1020,7 +1081,8 @@ export function resolveMemberAtDate<T extends RosterMember>(
 
   let current: T = { ...member };
   for (const entry of toApply) {
-    current = applyPatchToRosterMember(current, entry.changes);
+    const { ant: _ignoredAnt, ...temporalChanges } = entry.changes;
+    current = applyPatchToRosterMember(current, temporalChanges);
   }
   return current;
 }
@@ -1103,7 +1165,7 @@ export function resolveRosterForMonthWithHistory<T extends RosterMember>(
     const baseMap = new Map(baseRoster.map((m) => [m.id, m]));
     const snapRoster = schedule.rosterSnapshot.map((s) => {
       const base = baseMap.get(s.id);
-      return (base ? { ...base, ...s } : { ...s }) as T;
+      return (base ? { ...base, ...s, ant: base.ant } : { ...s }) as T;
     });
     snapRoster.sort((a, b) => a.ant - b.ant);
     return {
@@ -1128,34 +1190,46 @@ export function findMemberIdByLegendaAtDate(
   isoDate: string,
   baseRoster: RosterMember[],
   history: RosterHistoryEntry[],
-  fallbackRoster?: RosterMember[]
+  fallbackRoster?: RosterMember[],
+  preferredEfetivoId?: string
 ): string {
   const leg = legenda.trim().toUpperCase();
   if (!leg) return '';
-  const candidates =
+  const allCandidates =
     history.length > 0
       ? resolveRosterAtDate(isoDate, baseRoster, history)
       : fallbackRoster && fallbackRoster.length > 0
       ? fallbackRoster
       : baseRoster;
 
-  const activeSup = candidates.find(
-    (m) =>
-      isRosterMemberActive(m) &&
-      m.sup !== false &&
-      m.legenda.trim().toUpperCase() === leg
-  );
-  if (activeSup) return activeSup.id;
+  const findInList = (list: RosterMember[]): string => {
+    const activeSup = list.find(
+      (m) =>
+        isRosterMemberActive(m) &&
+        m.sup !== false &&
+        m.legenda.trim().toUpperCase() === leg
+    );
+    if (activeSup) return activeSup.id;
 
-  const activeAny = candidates.find(
-    (m) => isRosterMemberActive(m) && m.legenda.trim().toUpperCase() === leg
-  );
-  if (activeAny) return activeAny.id;
+    const activeAny = list.find(
+      (m) => isRosterMemberActive(m) && m.legenda.trim().toUpperCase() === leg
+    );
+    if (activeAny) return activeAny.id;
 
-  const anyMatch = candidates.find(
-    (m) => m.legenda.trim().toUpperCase() === leg
-  );
-  return anyMatch?.id || '';
+    const anyMatch = list.find((m) => m.legenda.trim().toUpperCase() === leg);
+    return anyMatch?.id || '';
+  };
+
+  if (preferredEfetivoId) {
+    const normalizedPref = normalizeEfetivo(preferredEfetivoId);
+    const scopedCandidates = allCandidates.filter(
+      (m) => normalizeEfetivo(m.efetivo) === normalizedPref
+    );
+    const scopedMatch = findInList(scopedCandidates);
+    if (scopedMatch) return scopedMatch;
+  }
+
+  return findInList(allCandidates);
 }
 
 /**
@@ -1235,8 +1309,12 @@ export function attachMemberIdsToSchedule(
   schedule: MonthlySchedule,
   baseRoster: RosterMember[],
   history: RosterHistoryEntry[],
-  fallbackMonthRoster?: RosterMember[]
+  fallbackMonthRoster?: RosterMember[],
+  slotEfetivos?: { turno1EfetivoId?: string; turno2EfetivoId?: string }
 ): MonthlySchedule {
+  const t1Efetivo = slotEfetivos?.turno1EfetivoId || DEFAULT_EFETIVO_TURNO1_ID;
+  const t2Efetivo = slotEfetivos?.turno2EfetivoId || 'efetivo_2';
+
   const enrichRows = (rows: DayScheduleRow[]): DayScheduleRow[] =>
     rows.map((row) => {
       const isoDate = formatIsoDate(schedule.year, schedule.month, row.day);
@@ -1248,7 +1326,8 @@ export function attachMemberIdsToSchedule(
             isoDate,
             baseRoster,
             history,
-            fallbackMonthRoster
+            fallbackMonthRoster,
+            t1Efetivo
           )
         : '';
       const t2Id = t2
@@ -1257,7 +1336,8 @@ export function attachMemberIdsToSchedule(
             isoDate,
             baseRoster,
             history,
-            fallbackMonthRoster
+            fallbackMonthRoster,
+            t2Efetivo
           )
         : '';
       return {
@@ -1270,15 +1350,25 @@ export function attachMemberIdsToSchedule(
     });
 
   const endIso = getMonthEndIsoDate(schedule.monthKey);
+  const rosterById = new Map(baseRoster.map((m) => [m.id, m]));
   const enrichedQuotas = (schedule.quotas || []).map((q) => {
     const leg = q.legenda.trim().toUpperCase();
+    // Preserve explicit memberId if it exists in roster (prevents IOP/COM legenda collision)
+    if (q.memberId && rosterById.has(q.memberId)) {
+      return {
+        ...q,
+        legenda: leg,
+        memberId: q.memberId,
+      };
+    }
     const resolvedId = leg
       ? findMemberIdByLegendaAtDate(
           leg,
           endIso,
           baseRoster,
           history,
-          fallbackMonthRoster
+          fallbackMonthRoster,
+          t1Efetivo
         ) || q.memberId || ''
       : q.memberId || '';
     return {
@@ -1356,8 +1446,6 @@ export function diffRosterTrackedFields(
   const prevFixo = prev.fixo !== false;
   const nextFixo = next.fixo !== false;
   if (prevFixo !== nextFixo) patch.fixo = nextFixo;
-
-  if (Number(prev.ant) !== Number(next.ant)) patch.ant = Number(next.ant);
 
   const prevCrtec = (prev.crtecCode || '').trim().toUpperCase();
   const nextCrtec = (next.crtecCode || '').trim().toUpperCase();
@@ -1480,6 +1568,7 @@ export function computeFixedDistributionQuotas(params: {
   }
 
   return activeSupervisors.map((m, idx) => ({
+    memberId: m.id,
     legenda: m.legenda,
     targetShifts: allocated[idx],
     restrictionNote: '',

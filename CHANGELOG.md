@@ -8,6 +8,22 @@ Todas as alterações relevantes do projeto são documentadas neste arquivo, seg
 
 ---
 
+## [2.0.0] — 2026-12-24
+### Adicionado
+- Suporte a duas equipes simultâneas de serviço 24h (**SUP IOP** e **SUP COM**), com ativação do segundo turno (`turno2`) e cadastro de efetivos em coleção dedicada por ID.
+- Separação da visualização por efetivo: usuários **IOP** e **COM** acessam exclusivamente os dados da própria equipe (escala, quantitativo, indisponibilidades, permutas, prévia, agenda e impressão), enquanto a conta **Master** visualiza ambas as equipes em conjunto com seletor **Todos | IOP | COM** no cabeçalho.
+- Configuração e integração de três agendas no **Google Agenda**: **Convite** (compartilhada, com separação interna por turno), **Escala IOP** e **Escala COM**, aplicadas na publicação mensal, limpeza e sincronização automática de permutas.
+
+### Alterado
+- Reorganização do formulário de cadastro/edição de usuários em **Configurações**, removendo o campo manual de antiguidade (novos cadastros iniciam em `99`, ajustados via arrastar e soltar na tabela).
+- Ocultação da coluna **Efetivo** na tabela de usuários em **Configurações** para usuários não administradores.
+- Campos de ID do **Google Agenda** em **Configurações** reorganizados verticalmente um abaixo do outro.
+
+### Removido
+- Remoção do **Mapeamento CRTEC**, após a migração definitiva das referências da legenda `S` para `N` na base de dados.
+
+---
+
 ## [1.5.2] — 2026-12-22
 ### Alterado
 - Remoção da indicação de tamanho/orientação de papel nos botões de seleção de relatório da aba **Impressão**.

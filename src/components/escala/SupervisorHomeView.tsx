@@ -287,31 +287,29 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
   };
 
   const actionablePermutas = useMemo(() => {
+    if (!isAdmin) return [];
     return permutas.filter((p) => {
-      if (p.status === 'pending') {
-        if (leg && p.targetLegenda === leg) return true;
-        if (isAdmin) return true;
-        return false;
-      }
+      if (p.status === 'pending') return true;
       if (
         p.status === 'approved' &&
         (p.calendarSyncStatus === 'pending' ||
-          p.calendarSyncStatus === 'failed') &&
-        (isAdmin || p.respondedByUid === userUid)
+          p.calendarSyncStatus === 'failed')
       ) {
         return true;
       }
       return false;
     });
-  }, [permutas, leg, isAdmin, userUid]);
+  }, [permutas, isAdmin]);
 
-  // Trocas já efetivadas pelo escalante/admin aguardando "Ciente" do envolvido
+  // Notificações de permutas aprovadas ou recusadas aguardando "Ciente" do envolvido
   const pendingCientePermutas = useMemo(() => {
     if (!leg) return [];
     return permutas.filter((p) => {
-      if (p.status !== 'approved') return false;
-      if (p.respondedByRole !== 'admin') return false;
-      const involvesMe = p.requesterLegenda === leg || p.targetLegenda === leg;
+      if (p.status !== 'approved' && p.status !== 'rejected') return false;
+      const involvesMe =
+        p.requesterLegenda === leg ||
+        p.targetLegenda === leg ||
+        p.solicitanteLegenda === leg;
       if (!involvesMe) return false;
       const acks = p.acknowledgedByLegendas || [];
       return !acks.includes(leg);
@@ -329,13 +327,14 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         const msg = await onAcceptPermuta(item);
         setPermutaNotice({
           type: msg && msg.includes('pendente') ? 'warning' : 'success',
-          text: msg || 'Permuta aceita e escala atualizada.',
+          text:
+            msg || 'Permuta aprovada, escala atualizada e envolvidos notificados.',
         });
       } else if (action === 'reject') {
         await onRejectPermuta(item);
         setPermutaNotice({
           type: 'success',
-          text: 'Solicitação de permuta recusada.',
+          text: 'Solicitação de permuta recusada. Os envolvidos foram notificados.',
         });
       } else if (action === 'ack') {
         await onAcknowledgePermuta(item);
@@ -463,7 +462,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         </p>
       </div>
 
-      {/* Avisos de permutas já efetivadas pelo escalante/admin (aguardando Ciente) */}
+      {/* Notificações de permutas aprovadas ou recusadas (aguardando Ciente) */}
       {pendingCientePermutas.length > 0 && (
         <section className="rounded-xl border border-teal-300 bg-white overflow-hidden">
           <div className="px-5 py-3.5 border-b border-teal-100 bg-teal-50/70 flex flex-wrap items-center justify-between gap-3">
@@ -473,7 +472,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                 aria-hidden="true"
               />
               <h2 className="text-sm font-semibold text-slate-900">
-                Permuta efetivada — aguardando ciência
+                Notificações de permutas — aguardando ciência
               </h2>
               <span className="font-mono text-xs font-semibold text-teal-700 tabular-nums">
                 {pendingCientePermutas.length}
@@ -493,6 +492,11 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
           <div className="p-5 divide-y divide-slate-100">
             {pendingCientePermutas.map((item) => {
               const isBusy = permutaBusyId === item.id;
+              const isRejected = item.status === 'rejected';
+              const solicitanteLabel =
+                item.solicitanteName ||
+                item.requesterName ||
+                item.requesterLegenda;
               return (
                 <div
                   key={item.id}
@@ -500,9 +504,18 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                     <div className="min-w-0 space-y-1 text-xs">
-                      <p className="text-[11px] font-semibold text-teal-800">
-                        Troca já efetivada na escala por{' '}
-                        {item.respondedByName || 'Escalante/Admin'}
+                      <p
+                        className={`text-[11px] font-semibold ${
+                          isRejected ? 'text-rose-700' : 'text-teal-800'
+                        }`}
+                      >
+                        {isRejected
+                          ? `Permuta recusada por ${
+                              item.respondedByName || 'Chefia/Escalante'
+                            }`
+                          : `Permuta aprovada e aplicada na escala por ${
+                              item.respondedByName || 'Chefia/Escalante'
+                            }`}
                       </p>
                       <div className="font-medium text-slate-900">
                         <span className="font-mono text-[11px] uppercase text-slate-400 mr-2">
@@ -539,16 +552,24 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                           </>
                         )}
                       </div>
-                      {item.reason && (
-                        <p className="text-slate-500">{item.reason}</p>
-                      )}
+                      <p className="text-[11px] text-slate-500">
+                        Solicitante:{' '}
+                        <strong className="font-medium text-slate-700">
+                          {solicitanteLabel}
+                        </strong>
+                        {item.reason ? ` · ${item.reason}` : ''}
+                      </p>
                     </div>
 
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleHomePermutaAction(item, 'ack')}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-lg cursor-pointer disabled:opacity-50 shrink-0 ${
+                        isRejected
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-teal-700 hover:bg-teal-800'
+                      }`}
                     >
                       {isBusy ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -559,12 +580,14 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                     </button>
                   </div>
 
-                  <PermutaImpactStrip
-                    permuta={item}
-                    viewerLegenda={leg}
-                    months={months}
-                    mode="applied"
-                  />
+                  {!isRejected && (
+                    <PermutaImpactStrip
+                      permuta={item}
+                      viewerLegenda={leg}
+                      months={months}
+                      mode="applied"
+                    />
+                  )}
                 </div>
               );
             })}
@@ -572,7 +595,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
         </section>
       )}
 
-      {/* Permutas pendentes de resposta / agenda */}
+      {/* Permutas pendentes de aprovação / agenda (somente Admin e Escalante) */}
       {(actionablePermutas.length > 0 || permutaNotice) && (
         <section className="rounded-xl border border-amber-200 bg-white overflow-hidden">
           <div className="px-5 py-3.5 border-b border-amber-100 bg-amber-50/50 flex flex-wrap items-center justify-between gap-3">
@@ -582,7 +605,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                 aria-hidden="true"
               />
               <h2 className="text-sm font-semibold text-slate-900">
-                Permutas aguardando resposta
+                Permutas pendentes de aprovação
               </h2>
               {actionablePermutas.length > 0 && (
                 <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums">
@@ -629,6 +652,10 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                     Boolean(leg) && leg !== item.targetLegenda
                       ? item.targetName || item.targetLegenda
                       : undefined;
+                  const solicitanteLabel =
+                    item.solicitanteName ||
+                    item.requesterName ||
+                    item.requesterLegenda;
 
                   return (
                     <div
@@ -672,12 +699,17 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                               </>
                             )}
                           </div>
-                          {item.reason && (
-                            <p className="text-slate-500">{item.reason}</p>
-                          )}
+                          <p className="text-[11px] text-slate-500">
+                            Solicitante:{' '}
+                            <strong className="font-medium text-slate-700">
+                              {solicitanteLabel}
+                            </strong>
+                            {item.reason ? ` · ${item.reason}` : ''}
+                          </p>
                           {isCalendarSync && (
                             <p className="text-amber-700 font-medium">
-                              Escala atualizada — falta atualizar o Google Calendar.
+                              Escala atualizada — falta atualizar o Google
+                              Calendar.
                             </p>
                           )}
                         </div>
@@ -687,7 +719,9 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => handleHomePermutaAction(item, 'sync')}
+                              onClick={() =>
+                                handleHomePermutaAction(item, 'sync')
+                              }
                               className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer disabled:opacity-50"
                             >
                               {isBusy ? (
@@ -712,7 +746,7 @@ export const SupervisorHomeView: React.FC<SupervisorHomeViewProps> = ({
                                 ) : (
                                   <Check className="w-3.5 h-3.5" />
                                 )}
-                                <span>Aceitar</span>
+                                <span>Aprovar</span>
                               </button>
                               <button
                                 type="button"
